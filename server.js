@@ -140,6 +140,30 @@ async function deleteFile(vaultReal, fileRel) {
   await fsp.unlink(abs);
 }
 
+async function deleteDir(vaultReal, dirRel) {
+  const abs = ensureInsideVault(vaultReal, dirRel);
+  if (abs === vaultReal) throw Object.assign(new Error("Refusing to delete the vault root"), { statusCode: 400 });
+  const st = await fsp.lstat(abs);
+  if (!st.isDirectory()) throw Object.assign(new Error("Not a directory"), { statusCode: 400 });
+  // Unlink file-by-file (deepest first) so tools watching the vault (sync, backup)
+  // see a delete event for every note, not just for the folder.
+  let files = 0;
+  const walk = async (dir) => {
+    for (const ent of await fsp.readdir(dir, { withFileTypes: true })) {
+      const entAbs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(entAbs);
+      } else {
+        await fsp.unlink(entAbs);
+        files += 1;
+      }
+    }
+    await fsp.rmdir(dir);
+  };
+  await walk(abs);
+  return files;
+}
+
 async function mkdirp(vaultReal, dirRel) {
   const abs = ensureInsideVault(vaultReal, dirRel);
   await fsp.mkdir(abs, { recursive: true });
@@ -509,6 +533,21 @@ async function main() {
           }
           await deleteFile(vaultReal, payload.path);
           return json(res, 200, { ok: true });
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/rmdir") {
+          const bodyBuf = await readBody(req, 1024 * 1024);
+          let payload;
+          try {
+            payload = JSON.parse(bodyBuf.toString("utf8") || "{}");
+          } catch {
+            return json(res, 400, { error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload.path !== "string") {
+            return json(res, 400, { error: "Expected { path }" });
+          }
+          const files = await deleteDir(vaultReal, payload.path);
+          return json(res, 200, { ok: true, files });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/mkdir") {

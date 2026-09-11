@@ -249,7 +249,9 @@
     </dialog>
 
     <div id="contextMenu" class="context-menu" hidden>
-      <button id="contextDeleteFile" class="context-item" type="button">Delete file</button>
+      <button id="contextRenameFile" class="context-item" type="button" data-for="file">Rename file</button>
+      <button id="contextDeleteFile" class="context-item" type="button" data-for="file">Delete file</button>
+      <button id="contextDeleteFolder" class="context-item" type="button" data-for="dir">Delete folder</button>
     </div>
 
     <script src="/app.js" type="module"></script>

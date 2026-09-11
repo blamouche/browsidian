@@ -16,6 +16,8 @@ const appVersionEl = document.getElementById("appVersion");
 const themeToggleEl = document.getElementById("themeToggle");
 const contextMenuEl = document.getElementById("contextMenu");
 const contextDeleteFileEl = document.getElementById("contextDeleteFile");
+const contextRenameFileEl = document.getElementById("contextRenameFile");
+const contextDeleteFolderEl = document.getElementById("contextDeleteFolder");
 
 const promptDialog = document.getElementById("promptDialog");
 const promptTitle = document.getElementById("promptTitle");
@@ -392,6 +394,17 @@ Have fun exploring Browsidian.`;
     save(data);
   }
 
+  function deleteDir(dirRel) {
+    const data = ensureSeed();
+    const p = normalize(dirRel);
+    if (!p) throw new Error("Refusing to delete the vault root");
+    if (!data.dirs[p]) throw new Error("Folder not found");
+    const prefix = `${p}/`;
+    for (const f of Object.keys(data.files)) if (f.startsWith(prefix)) delete data.files[f];
+    for (const d of Object.keys(data.dirs)) if (d === p || d.startsWith(prefix)) delete data.dirs[d];
+    save(data);
+  }
+
   function moveFile(fromRel, toRel) {
     const data = ensureSeed();
     const from = normalize(fromRel);
@@ -411,7 +424,7 @@ Have fun exploring Browsidian.`;
     } catch {}
   }
 
-  return { listDir, readFile, writeFile, mkdir, deleteFile, moveFile, clear };
+  return { listDir, readFile, writeFile, mkdir, deleteFile, deleteDir, moveFile, clear };
 })();
 
 async function tryGetPackageJsonVersion() {
@@ -989,10 +1002,11 @@ function hideContextMenu() {
   contextMenuEl.dataset.path = "";
 }
 
-function showContextMenu({ x, y, path }) {
+function showContextMenu({ x, y, path, type }) {
   if (!contextMenuEl) return;
   contextMenuEl.hidden = false;
   contextMenuEl.dataset.path = path || "";
+  for (const item of contextMenuEl.querySelectorAll(".context-item")) item.hidden = item.dataset.for !== type;
 
   const padding = 8;
   const vw = window.innerWidth;
@@ -1254,6 +1268,27 @@ async function deleteFilePath(fileRel) {
     return;
   }
   await apiSend("POST", "/api/delete", { path: fileRel });
+}
+
+async function deleteDirPath(dirRel) {
+  const d = normalizeDir(dirRel);
+  if (!d) throw new Error("Refusing to delete the vault root");
+  if (state.mode === "demo") {
+    demoVaultStore.deleteDir(d);
+    return;
+  }
+  if (state.mode === "dropbox") {
+    await dropboxApiJson("delete", { path: dropboxPathFor(d) });
+    return;
+  }
+  if (state.mode === "browser") {
+    const parts = splitPath(d);
+    const name = parts.pop();
+    const dir = await getDirHandleByPath(parts.join("/"), { create: false });
+    await dir.removeEntry(name, { recursive: true });
+    return;
+  }
+  await apiSend("POST", "/api/rmdir", { path: d });
 }
 
 async function moveFilePath(fromRel, toRel) {
@@ -2377,10 +2412,105 @@ window.addEventListener("scroll", () => hideContextMenu(), true);
 treeEl.addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".tree-item");
   if (!row) return;
-  if (row.dataset.type !== "file") return;
+  if (row.dataset.type !== "file" && row.dataset.type !== "dir") return;
   e.preventDefault();
-  showContextMenu({ x: e.clientX, y: e.clientY, path: row.dataset.path });
+  showContextMenu({ x: e.clientX, y: e.clientY, path: row.dataset.path, type: row.dataset.type });
 });
+
+async function renameFile(p) {
+  const oldName = basenameOf(p);
+  const pending = showPrompt({
+    title: "Rename file",
+    label: "New name",
+    help: "Stays in the same folder. Drag the file onto a folder to move it.",
+    placeholder: oldName,
+    value: oldName
+  });
+  // Pre-select the name without its extension, like Finder/Obsidian.
+  const dot = oldName.lastIndexOf(".");
+  if (dot > 0) promptInput.setSelectionRange(0, dot);
+  const input = await pending;
+  if (input === null) return;
+
+  let name = input.trim();
+  if (!name || name === oldName) return;
+  if (name.includes("/") || name.includes("\\")) {
+    alert("A file name can't contain '/'. Drag the file onto a folder to move it.");
+    return;
+  }
+  if (oldName.toLowerCase().endsWith(".md") && !name.toLowerCase().endsWith(".md")) name = `${name}.md`;
+
+  const to = joinPath(parentDirOf(p), name);
+  const isActive = state.activeFile === p;
+  if (isActive && state.dirty) {
+    clearAutosaveTimer();
+    await saveCurrent();
+  }
+
+  setStatus("Renaming…");
+  await moveFilePath(p, to);
+  invalidateFileIndex();
+  const parent = parentDirOf(p);
+  state.childrenByDir.delete(parent);
+  await ensureDirLoaded(parent);
+
+  if (isActive) {
+    state.activeFile = to;
+    setActivePath(to);
+  }
+
+  renderTree();
+  setStatus(`Renamed to ${name}.`);
+}
+
+async function deleteFolder(d) {
+  const inside = (p) => p === d || p.startsWith(`${d}/`);
+  const ok = confirm(`Delete folder\n\n${d}\n\nand everything inside it? This cannot be undone.`);
+  if (!ok) return;
+
+  if (state.activeFile && inside(state.activeFile)) clearActiveFile();
+  setStatus("Deleting folder…");
+  await deleteDirPath(d);
+  invalidateFileIndex();
+
+  for (const key of [...state.childrenByDir.keys()]) if (inside(key)) state.childrenByDir.delete(key);
+  for (const key of [...state.expandedDirs]) if (inside(key)) state.expandedDirs.delete(key);
+  const parent = parentDirOf(d);
+  state.childrenByDir.delete(parent);
+  await ensureDirLoaded(parent);
+  if (state.selectedDir && inside(state.selectedDir)) state.selectedDir = parent;
+
+  renderTree();
+  setStatus("Folder deleted.");
+}
+
+if (contextRenameFileEl) {
+  contextRenameFileEl.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const p = contextMenuEl?.dataset?.path;
+    hideContextMenu();
+    if (!p) return;
+    try {
+      await renameFile(p);
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+  });
+}
+
+if (contextDeleteFolderEl) {
+  contextDeleteFolderEl.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const p = contextMenuEl?.dataset?.path;
+    hideContextMenu();
+    if (!p) return;
+    try {
+      await deleteFolder(p);
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+  });
+}
 
 if (contextDeleteFileEl) {
   contextDeleteFileEl.addEventListener("click", async (e) => {
