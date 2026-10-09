@@ -1060,9 +1060,66 @@ function setDirty(isDirty) {
   saveBtn.disabled = !state.activeFile || !isDirty;
 }
 
-function setActivePath(path) {
+function setActivePath(path, { replace = false } = {}) {
   currentPathEl.textContent = path || "—";
+  syncUrlToNote(path, { replace });
 }
+
+const NOTE_PARAM = "note";
+
+function getUrlNote() {
+  const raw = new URL(window.location.href).searchParams.get(NOTE_PARAM) || "";
+  return raw.replaceAll("\\", "/").replaceAll(/^\/+/g, "").replaceAll(/\/+$/g, "");
+}
+
+function noteUrl(path) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(NOTE_PARAM);
+  const params = [];
+  for (const [k, v] of url.searchParams) params.push(v ? `${encodeURIComponent(k)}=${encodeURIComponent(v)}` : encodeURIComponent(k));
+  // Keep "/" readable in the address bar so the link looks like the vault path.
+  if (path) params.push(`${NOTE_PARAM}=${encodeURIComponent(path).replaceAll("%2F", "/")}`);
+  return `${url.pathname}${params.length ? `?${params.join("&")}` : ""}${url.hash}`;
+}
+
+function syncUrlToNote(path, { replace = false } = {}) {
+  if (!state.urlSyncReady) return;
+  const next = path || "";
+  if (getUrlNote() === next) return;
+  try {
+    if (replace) window.history.replaceState(null, "", noteUrl(next));
+    else window.history.pushState(null, "", noteUrl(next));
+  } catch {}
+}
+
+async function openNoteFromUrl() {
+  const target = getUrlNote();
+  if (target === (state.activeFile || "")) return;
+  if (!target) {
+    if (state.dirty) {
+      clearAutosaveTimer();
+      await saveCurrent();
+    }
+    clearActiveFile();
+    renderTree();
+    return;
+  }
+  try {
+    const parts = target.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join("/");
+      await ensureDirLoaded(dir);
+      state.expandedDirs.add(dir);
+    }
+    await openFile(target);
+  } catch {
+    setStatus(`Note not found: ${target}`);
+  }
+  // Opening was refused or failed: point the URL back at what is actually shown.
+  if ((state.activeFile || "") !== target) syncUrlToNote(state.activeFile || "", { replace: true });
+}
+
+window.addEventListener("popstate", () => void openNoteFromUrl());
 
 async function apiGet(url) {
   const res = await fetch(url, { headers: { "Accept": "application/json" } });
@@ -2033,7 +2090,7 @@ treeEl.addEventListener("drop", async (e) => {
 
     if (state.activeFile === from) {
       state.activeFile = to;
-      setActivePath(to);
+      setActivePath(to, { replace: true });
       setDirty(false);
     }
 
@@ -2270,19 +2327,26 @@ async function bootstrap() {
   }
 
   const restored = await restoreLocalVaultFromStorage().catch(() => false);
-  if (restored) return;
+  if (restored) {
+    state.urlSyncReady = true;
+    await openNoteFromUrl();
+    return;
+  }
 
   if (!cfg?.vault) {
     setVaultUiEnabled(false);
     treeEl.innerHTML = "";
     setStatus("Choose a local vault, or start the server with OBSIDIAN_VAULT/--vault.");
     showVaultModal();
+    state.urlSyncReady = true;
     return;
   }
   setVaultUiEnabled(true);
   await ensureDirLoaded("");
   renderTree();
   setStatus("Ready.");
+  state.urlSyncReady = true;
+  await openNoteFromUrl();
 }
 
 try {
@@ -2456,7 +2520,7 @@ async function renameFile(p) {
 
   if (isActive) {
     state.activeFile = to;
-    setActivePath(to);
+    setActivePath(to, { replace: true });
   }
 
   renderTree();

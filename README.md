@@ -152,6 +152,10 @@ git rebase origin/main
   - When a file is opened, the app shows an HTML preview.
   - Click the preview to switch to Markdown editing.
   - When the editor loses focus, it switches back to preview.
+- **Note links**
+  - Opening a note puts it in the address bar as `?note=<path relative to the vault>` (for example `/?note=Projects/Plan.md`).
+  - Loading that URL opens the note directly and expands its folders in the tree, so the URL can be shared or bookmarked.
+  - Browser Back/Forward move between the notes you opened; renaming or moving the open note updates the URL in place.
 - **Vault controls**
   - Change/Disconnect actions are shown next to the current vault name.
 - **Folder selection**
