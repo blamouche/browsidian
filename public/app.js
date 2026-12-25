@@ -63,6 +63,7 @@ const state = {
   activeFileContent: "",
   dirty: false,
   filter: "",
+  search: null, // { query, results, total, contents, indexing, loading, error }
   autosaveTimer: null,
   draggingPath: null,
   fileIndex: null,
@@ -702,16 +703,22 @@ async function ensureFileIndex() {
 function invalidateFileIndex() {
   state.fileIndex = null;
   state.fileIndexPromise = null;
+  // Files changed, so results on screen may be out of date.
+  if (state.search) runSearchSoon(600);
 }
 
+// "#Heading", "Note" or "Note#Heading"
 async function openWikiLinkTarget(target) {
   if (!state.activeFile) return;
-  let t = (target || "").toString().trim();
-  if (!t) return;
-  t = t.replaceAll("\\", "/").replaceAll(/^\/+/g, "");
-  t = t.split("#")[0].trim();
-  if (!t) return;
+  const [note, ...headings] = (target || "").toString().split("#");
+  const heading = (headings.pop() || "").trim();
+  if (note.trim() && !(await openLinkedNote(note))) return;
+  if (heading) scrollToHeading(heading);
+}
 
+async function openLinkedNote(target) {
+  let t = target.trim().replaceAll("\\", "/").replaceAll(/^\/+/g, "");
+  if (!t) return false;
   if (!hasExtension(t)) t += ".md";
 
   const currentDir = parentDirOf(state.activeFile);
@@ -719,7 +726,7 @@ async function openWikiLinkTarget(target) {
     const sameDirCandidate = joinPath(normalizeDir(currentDir), t);
     try {
       await openFile(sameDirCandidate);
-      return;
+      return true;
     } catch {}
 
     setStatus("Recherche du lien…");
@@ -728,26 +735,74 @@ async function openWikiLinkTarget(target) {
     const matches = index.get(key);
     if (matches && matches.length) {
       await openFile(matches[0]);
-      return;
+      return true;
     }
     setStatus(`Link not found: [[${target}]]`);
-    return;
+    return false;
   }
 
   await openFile(normalizeDir(t));
+  return true;
 }
+
+// Scrolls now, and again once images and diagrams above have their size, unless the reader moved on.
+function scrollPreviewTo(el, block = "start") {
+  const scroll = () => el.scrollIntoView({ block });
+  scroll();
+  const top = previewEl.scrollTop;
+  void previewReady.then(() => {
+    if (el.isConnected && previewEl.scrollTop === top) scroll();
+  });
+}
+
+function scrollToHeading(heading) {
+  // Links leave out some punctuation, so only compare letters and digits.
+  const plain = (s) => s.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu, "");
+  const wanted = plain(heading);
+  const found = [...previewEl.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((h) => plain(h.textContent) === wanted);
+  if (found) scrollPreviewTo(found);
+  else setStatus(`Heading not found: ${heading}`);
+}
+
+// The properties block at the top of a note: simple YAML, one "key: value" or list per property.
+function parseProperties(lines) {
+  if (!/^---\s*$/.test(lines[0] || "")) return null;
+  const end = lines.findIndex((line, idx) => idx > 0 && /^---\s*$/.test(line));
+  if (end === -1) return null;
+  const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const props = [];
+  for (const line of lines.slice(1, end)) {
+    const current = props[props.length - 1];
+    const pair = line.match(/^([^\s#:-][^:]*):(?:\s+(.*))?$/);
+    if (pair) {
+      const raw = (pair[2] || "").trim();
+      const list = raw.match(/^\[(?!\[)(.*)\]$/);
+      const values = list ? list[1].match(/"[^"]*"|'[^']*'|[^,]+/g) || [] : /^[|>][+-]?$/.test(raw) ? [] : [raw];
+      props.push({ key: unquote(pair[1]), values: values.map(unquote).filter(Boolean) });
+    } else if (!line.trim() || /^\s*#/.test(line)) continue;
+    else if (current) current.values.push(unquote(line.replace(/^\s*-\s+/, "")));
+    else return null;
+  }
+  return { end, props };
+}
+
+const FOOTNOTE_LINE = /^\[\^([^\]\s]+)\]:\s+(.*)$/;
+const TASK_LINE = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)(\](?:\s|$))/;
 
 function renderMarkdownBasic(md) {
   const lines = (md ?? "").toString().replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   let i = 0;
   let html = "";
-  let fence = null; // open code block: { marker, indent, lang, lines, inList }
-  let listType = null; // "ul" | "ol"
+  let fence = null; // open code block: { marker, indent, lang, lines }
+  const lists = []; // open lists, outermost first: { type: "ul" | "ol", indent }
+  let listGap = false; // a blank line inside a list, which may or may not end it
   let inBlockquote = false;
+  const footnotes = new Map(); // id -> { number, text }
+  let footnoteCount = 0;
 
   const closeList = () => {
-    if (listType) html += `</${listType}>`;
-    listType = null;
+    while (lists.length) html += `</li></${lists.pop().type}>`;
+    listGap = false;
   };
   const closeBlockquote = () => {
     if (inBlockquote) html += "</blockquote>";
@@ -759,9 +814,7 @@ function renderMarkdownBasic(md) {
     let block = `<pre><code>${escapeHtml(code)}</code></pre>`;
     // Diagrams start as their source and are drawn by renderDiagrams().
     if (fence.lang === "mermaid") block = `<div class="diagram" data-mermaid="${encodeURIComponent(code)}">${block}</div>`;
-    // An indented block belongs to the list item above it.
-    if (fence.inList) html = `${html.slice(0, -"</li>".length)}${block}</li>`;
-    else html += block;
+    html += block;
     fence = null;
   };
 
@@ -779,8 +832,11 @@ function renderMarkdownBasic(md) {
     return `<img ${attrs.join(" ")} />`;
   };
 
-  const inline = (text) => {
-    const tokens = [];
+  const wikilinkHtml = (target, labelHtml) =>
+    `<a href="#" data-wikilink="${escapeHtml(encodeURIComponent(target))}">${labelHtml}</a>`;
+
+  const inline = (text, outerTokens = null) => {
+    const tokens = outerTokens || [];
     const tokenFor = (htmlFragment) => {
       const id = `\u0000T${tokens.length}\u0000`;
       tokens.push({ id, html: htmlFragment });
@@ -810,36 +866,64 @@ function renderMarkdownBasic(md) {
 
     s = s.replaceAll(/\[\[([^\]]+)\]\]/g, (_m, inner) => {
       const [left, ...rest] = (inner || "").split("|");
-      const targetRaw = (left || "").trim();
-      const labelRaw = (rest.length ? rest.join("|") : left || "").trim();
-      const fileTarget = targetRaw.split("#")[0].trim();
-      if (!fileTarget) return escapeHtml(labelRaw || targetRaw || "");
-      const data = encodeURIComponent(fileTarget);
-      const labelHtml = escapeHtml(labelRaw || targetRaw);
-      return tokenFor(`<a href="#" data-wikilink="${escapeHtml(data)}">${labelHtml}</a>`);
+      const target = (left || "").trim();
+      // Obsidian shows [[Note#Heading]] as "Note > Heading".
+      const label = rest.join("|").trim() || target.replace(/^#/, "").replaceAll("#", " > ");
+      return target.replaceAll("#", "") ? tokenFor(wikilinkHtml(target, escapeHtml(label))) : escapeHtml(label);
     });
 
+    s = s.replaceAll(/\[\^([^\]\s]+)\]/g, (match, id) => {
+      const note = footnotes.get(id);
+      if (!note) return match;
+      note.number ??= ++footnoteCount;
+      return tokenFor(`<sup><a href="#" data-footnote="${note.number}">${note.number}</a></sup>`);
+    });
+
+    // [label](target)
+    const linkPattern = /\[([^\]]+)\]\(\s*(<[^>]+>|(?:[^()]|\([^()]*\))+?)(?:\s+"[^"]*")?\s*\)/g;
+    if (!outerTokens) {
+      s = s.replaceAll(linkPattern, (_m, label, rawHref) => {
+        const labelHtml = inline(label, tokens);
+        const href = safeHref(rawHref.replace(/^<(.*)>$/, "$1"));
+        if (!href) return tokenFor(labelHtml);
+        // A relative link to a note works like a wikilink.
+        if (!/^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.md(#.*)?$/i.test(href)) {
+          let target = href;
+          try {
+            target = decodeURIComponent(href);
+          } catch {}
+          return tokenFor(wikilinkHtml(target, labelHtml));
+        }
+        const rel = href.startsWith("#") ? "" : ' rel="noreferrer noopener" target="_blank"';
+        return tokenFor(`<a href="${escapeHtml(href)}"${rel}>${labelHtml}</a>`);
+      });
+
+      // Plain web addresses, without the punctuation that ends a sentence.
+      s = s.replaceAll(/\bhttps?:\/\/[^\s<>"\u0000]+/gi, (match) => {
+        let url = match.replace(/[.,;:!?'*_~=\]]+$/, "");
+        while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1).replace(/[.,;:!?'*_~=\]]+$/, "");
+        const link = `<a href="${escapeHtml(url)}" rel="noreferrer noopener" target="_blank">${escapeHtml(url)}</a>`;
+        return tokenFor(link) + match.slice(url.length);
+      });
+    }
+
     // Obsidian tags: #tag or #tag/sub-tag
-    s = s.replaceAll(/(^|[^A-Za-z0-9_\\/])#([A-Za-z0-9][A-Za-z0-9_\\/-]*)/g, (_m, prefix, tag) => {
-      const t = (tag || "").trim();
-      if (!t) return `${prefix}#`;
-      const tagEsc = escapeHtml(t);
+    s = s.replaceAll(new RegExp(vaultSearch.TAG_PATTERN, "gu"), (_m, prefix, tag) => {
+      const tagEsc = escapeHtml(tag);
       return `${prefix}${tokenFor(`<span class="tag" data-tag="${tagEsc}">#${tagEsc}</span>`)}`;
     });
 
     s = escapeHtml(s);
     s = s.replaceAll(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replaceAll(/\*([^*]+)\*/g, "<em>$1</em>");
-    s = s.replaceAll(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, href) => {
-      const safe = safeHref(href);
-      const labelEsc = label;
-      if (!safe) return labelEsc;
-      const hrefEsc = escapeHtml(safe);
-      const rel = hrefEsc.startsWith("#") ? "" : ' rel="noreferrer noopener" target="_blank"';
-      return `<a href="${hrefEsc}"${rel}>${labelEsc}</a>`;
-    });
+    // Underscores inside a word (snake_case) are not emphasis.
+    s = s.replaceAll(/(^|[^\p{L}\p{N}_])__([^\s_](?:[^_]*[^\s_])?)__(?![\p{L}\p{N}_])/gu, "$1<strong>$2</strong>");
+    s = s.replaceAll(/(^|[^\p{L}\p{N}_])_([^\s_](?:[^_]*[^\s_])?)_(?![\p{L}\p{N}_])/gu, "$1<em>$2</em>");
+    s = s.replaceAll(/~~([^\s~](?:[^~]*[^\s~])?)~~/g, "<del>$1</del>");
+    s = s.replaceAll(/==([^\s=](?:[^=]*[^\s=])?)==/g, "<mark>$1</mark>");
 
-    for (const t of tokens) s = s.replaceAll(t.id, () => t.html);
+    // Later tokens can contain earlier ones, never the other way round.
+    if (!outerTokens) for (const t of [...tokens].reverse()) s = s.replaceAll(t.id, () => t.html);
     return s;
   };
 
@@ -856,7 +940,11 @@ function renderMarkdownBasic(md) {
     let s = (line || "").trim();
     if (s.startsWith("|")) s = s.slice(1);
     if (s.endsWith("|")) s = s.slice(0, -1);
-    return s.split("|").map((c) => c.trim());
+    // "\\|" is a literal pipe, as in [[Note\\|Alias]].
+    return s
+      .replaceAll("\\|", "\u0001")
+      .split("|")
+      .map((c) => c.trim().replaceAll("\u0001", "|"));
   };
 
   const flushParagraph = (buf) => {
@@ -866,6 +954,29 @@ function renderMarkdownBasic(md) {
   };
 
   const paragraph = [];
+
+  // Footnote texts can come after the place that uses them.
+  let codeMarker = null;
+  for (const line of lines) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker && (!codeMarker || marker.startsWith(codeMarker))) codeMarker = codeMarker ? null : marker;
+    const note = !codeMarker && line.match(FOOTNOTE_LINE);
+    if (note) footnotes.set(note[1], { number: null, text: note[2] });
+  }
+
+  const properties = parseProperties(lines);
+  if (properties) {
+    i = properties.end + 1;
+    const valueHtml = (key, value) => {
+      if (!/^tags?$/i.test(key)) return `<div>${inline(value)}</div>`;
+      const tag = escapeHtml(value.replace(/^#/, ""));
+      return `<span class="tag" data-tag="${tag}">#${tag}</span> `;
+    };
+    const rows = properties.props.map(
+      ({ key, values }) => `<dt>${escapeHtml(key)}</dt><dd>${values.map((v) => valueHtml(key, v)).join("") || "—"}</dd>`
+    );
+    if (rows.length) html += `<details class="properties"><summary>Properties</summary><dl>${rows.join("")}</dl></details>`;
+  }
 
   while (i < lines.length) {
     const raw = lines[i];
@@ -884,19 +995,26 @@ function renderMarkdownBasic(md) {
       const [, indent, marker, info] = fenceMatch;
       flushParagraph(paragraph);
       closeBlockquote();
-      const inList = Boolean(listType && indent && html.endsWith("</li>"));
-      if (!inList) closeList();
+      // An indented block belongs to the list item above it.
+      if (!indent) closeList();
+      listGap = false;
       fence = {
         marker,
         indent: new RegExp(`^\\s{0,${indent.length}}`),
         lang: info.trim().split(/\s+/)[0].toLowerCase(),
-        lines: [],
-        inList
+        lines: []
       };
       continue;
     }
 
     if (/^\s*$/.test(line)) {
+      flushParagraph(paragraph);
+      closeBlockquote();
+      listGap = lists.length > 0;
+      continue;
+    }
+
+    if (FOOTNOTE_LINE.test(line)) {
       flushParagraph(paragraph);
       closeList();
       closeBlockquote();
@@ -925,7 +1043,7 @@ function renderMarkdownBasic(md) {
       closeBlockquote();
     }
 
-    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       flushParagraph(paragraph);
       closeList();
@@ -967,21 +1085,36 @@ function renderMarkdownBasic(md) {
       continue;
     }
 
-    const ol = line.match(/^\s*\d+\.\s+(.*)$/);
-    if (ol) {
+    const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (item) {
       flushParagraph(paragraph);
-      if (listType && listType !== "ol") closeList();
-      if (!listType) listType = "ol", (html += "<ol>");
-      html += `<li>${inline(ol[1])}</li>`;
+      const type = /\d/.test(item[2]) ? "ol" : "ul";
+      const indent = item[1].replaceAll("\t", "    ").length;
+      while (lists.length > 1 && indent < lists[lists.length - 1].indent) html += `</li></${lists.pop().type}>`;
+      const current = lists[lists.length - 1];
+      const nested = current && indent > current.indent + 1;
+      const sameList = current && !nested && current.type === type;
+      if (current && !nested) html += "</li>";
+      if (!sameList) {
+        if (current && !nested) html += `</${lists.pop().type}>`;
+        lists.push({ type, indent });
+        const start = type === "ol" ? Number.parseInt(item[2], 10) : 1;
+        html += start === 1 ? `<${type}>` : `<ol start="${start}">`;
+      }
+      listGap = false;
+      const task = line.match(TASK_LINE);
+      if (task) {
+        const done = task[2] !== " ";
+        const label = inline(line.slice(task[0].length));
+        html += `<li class="task${done ? " done" : ""}"><input type="checkbox" data-line="${i - 1}" aria-label="Done"${done ? " checked" : ""} />${label}`;
+      } else html += `<li>${inline(item[3])}`;
       continue;
     }
 
-    const ul = line.match(/^\s*[-*]\s+(.*)$/);
-    if (ul) {
-      flushParagraph(paragraph);
-      if (listType && listType !== "ul") closeList();
-      if (!listType) listType = "ul", (html += "<ul>");
-      html += `<li>${inline(ul[1])}</li>`;
+    // An indented line continues the list item above it.
+    if (lists.length && /^(\s{2,}|\t)/.test(line)) {
+      html += listGap ? `<p>${inline(line.trim())}</p>` : `<br />${inline(line.trim())}`;
+      listGap = false;
       continue;
     }
 
@@ -993,6 +1126,16 @@ function renderMarkdownBasic(md) {
   flushParagraph(paragraph);
   closeList();
   closeBlockquote();
+
+  if (footnoteCount) {
+    // A footnote can use another one, so the list may grow while it is written out.
+    const items = [];
+    for (let n = 1; n <= footnoteCount; n += 1) {
+      const note = [...footnotes.values()].find((f) => f.number === n);
+      items.push(`<li data-footnote-text="${n}">${inline(note.text)}</li>`);
+    }
+    html += `<section class="footnotes"><hr /><ol>${items.join("")}</ol></section>`;
+  }
   if (!html) return `<div class="muted">Empty document. Click Edit to start writing.</div>`;
   return html;
 }
@@ -1191,6 +1334,8 @@ function updateEditBtn() {
   editBtn.querySelector("use").setAttribute("href", editing ? "#i-check" : "#i-edit");
 }
 
+let previewReady = Promise.resolve();
+
 function showPreview() {
   editorEl.hidden = true;
   previewEl.hidden = false;
@@ -1200,9 +1345,19 @@ function showPreview() {
       ? renderMarkdownBasic(content)
       : `<div class="muted">File not supported</div>`
     : `<div class="muted">Select a file on the left…</div>`;
+  const properties = previewEl.querySelector(".properties");
+  if (properties) properties.open = arePropertiesOpen();
   updateEditBtn();
-  void renderVaultImages();
-  void renderDiagrams();
+  previewReady = Promise.allSettled([renderVaultImages(), renderDiagrams()]);
+}
+
+// Properties are open on wide screens until the reader decides otherwise.
+function arePropertiesOpen() {
+  try {
+    const saved = localStorage.getItem("propertiesOpen");
+    if (saved) return saved === "true";
+  } catch {}
+  return !narrowScreen.matches;
 }
 
 function showEditor({ focus } = { focus: true }) {
@@ -1802,12 +1957,6 @@ async function ensureDirLoaded(dir) {
   state.childrenByDir.set(d, entries);
 }
 
-function passesFilter(entry) {
-  const q = state.filter.trim().toLowerCase();
-  if (!q) return true;
-  return entry.path.toLowerCase().includes(q);
-}
-
 // Touch screens have no right-click, so each row gets a button for its menu.
 function createRowMenuBtn(entry) {
   const btn = document.createElement("button");
@@ -1818,64 +1967,56 @@ function createRowMenuBtn(entry) {
   return btn;
 }
 
+function createRow(entry) {
+  const row = document.createElement("div");
+  row.className = "tree-item";
+  row.setAttribute("role", "treeitem");
+  row.dataset.path = entry.path;
+  row.dataset.type = entry.type;
+  // On touch screens a long press must not start a drag.
+  if (entry.type === "file" && !window.matchMedia("(pointer: coarse)").matches) {
+    row.draggable = true;
+    row.setAttribute("draggable", "true");
+  }
+
+  if (entry.type === "file" && entry.path === state.activeFile) row.classList.add("active");
+  if (entry.type === "dir" && entry.path === normalizeDir(state.selectedDir || "")) row.classList.add("selected");
+
+  const icon = document.createElement("div");
+  icon.className = "icon";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon-svg");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#${iconFor(entry)}`);
+  svg.appendChild(use);
+  icon.appendChild(svg);
+
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = entry.name;
+
+  row.append(icon, name, createRowMenuBtn(entry));
+  return row;
+}
+
 function renderTree() {
+  if (state.filter.trim()) {
+    renderSearchResults();
+    return;
+  }
   treeEl.innerHTML = "";
-  const rootChildren = state.childrenByDir.get("") || [];
   const frag = document.createDocumentFragment();
 
-  const selectedDir = normalizeDir(state.selectedDir || "");
-
   const renderDirChildren = (dir, container) => {
-    const entries = state.childrenByDir.get(dir) || [];
-    for (const entry of entries) {
-      if (!passesFilter(entry)) {
-        if (entry.type === "dir" && hasAnyChildMatching(entry.path)) {
-          // keep
-        } else {
-          continue;
-        }
-      }
-
-      const row = document.createElement("div");
-      row.className = "tree-item";
-      row.setAttribute("role", "treeitem");
-      row.dataset.path = entry.path;
-      row.dataset.type = entry.type;
-      // On touch screens a long press must not start a drag.
-      if (entry.type === "file" && !window.matchMedia("(pointer: coarse)").matches) {
-        row.draggable = true;
-        row.setAttribute("draggable", "true");
-      }
-
-      if (entry.type === "file" && entry.path === state.activeFile) row.classList.add("active");
-      if (entry.type === "dir" && entry.path === selectedDir) row.classList.add("selected");
-
-      const icon = document.createElement("div");
-      icon.className = "icon";
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("class", "icon-svg");
-      svg.setAttribute("aria-hidden", "true");
-      const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-      use.setAttribute("href", `#${iconFor(entry)}`);
-      svg.appendChild(use);
-      icon.appendChild(svg);
-
-      const name = document.createElement("div");
-      name.className = "name";
-      name.textContent = entry.name;
-
-      row.appendChild(icon);
-      row.appendChild(name);
-      row.appendChild(createRowMenuBtn(entry));
-      container.appendChild(row);
-
-      if (entry.type === "dir") {
-        const childrenWrap = document.createElement("div");
-        childrenWrap.className = "tree-children";
-        childrenWrap.hidden = !state.expandedDirs.has(entry.path);
-        container.appendChild(childrenWrap);
-        if (state.expandedDirs.has(entry.path)) renderDirChildren(entry.path, childrenWrap);
-      }
+    for (const entry of state.childrenByDir.get(dir) || []) {
+      container.appendChild(createRow(entry));
+      if (entry.type !== "dir") continue;
+      const childrenWrap = document.createElement("div");
+      childrenWrap.className = "tree-children";
+      childrenWrap.hidden = !state.expandedDirs.has(entry.path);
+      container.appendChild(childrenWrap);
+      if (state.expandedDirs.has(entry.path)) renderDirChildren(entry.path, childrenWrap);
     }
   };
 
@@ -1883,16 +2024,151 @@ function renderTree() {
   treeEl.appendChild(frag);
 }
 
-function hasAnyChildMatching(dir) {
-  const entries = state.childrenByDir.get(dir);
-  if (!entries) return false;
-  const q = state.filter.trim().toLowerCase();
-  if (!q) return true;
-  for (const entry of entries) {
-    if (entry.path.toLowerCase().includes(q)) return true;
-    if (entry.type === "dir" && hasAnyChildMatching(entry.path)) return true;
+let searchTimer = null;
+let searchRun = 0;
+
+function runSearchSoon(delay = 150) {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => void runSearch(), delay);
+}
+
+async function runSearch() {
+  const run = ++searchRun;
+  const query = state.filter.trim();
+  window.clearTimeout(searchTimer);
+  if (!query) {
+    state.search = null;
+    renderTree();
+    return;
   }
-  return false;
+  const isCurrent = () => run === searchRun;
+  let found;
+  try {
+    found =
+      state.mode === "server"
+        ? await apiGet(`/api/search?q=${encodeURIComponent(query)}`)
+        : await searchInBrowser(query, isCurrent);
+  } catch (err) {
+    found = { results: [], total: 0, contents: true, error: err.message };
+  }
+  if (!isCurrent()) return;
+  state.search = { query, ...found };
+  renderTree();
+  if (found.indexing) runSearchSoon(2000);
+}
+
+// Browser, Demo and Dropbox modes have no server-side index. Reading every note from Dropbox
+// would mean one download each, so there only names are searched.
+async function searchInBrowser(query, isCurrent) {
+  const terms = vaultSearch.parseQuery(query);
+  const contents = state.mode !== "dropbox";
+  const inName = [];
+  const inText = [];
+  const pending = terms.length ? [""] : [];
+  while (pending.length && isCurrent()) {
+    for (const entry of await listDir(pending.pop())) {
+      if (!isCurrent()) break;
+      if (entry.type === "dir") pending.push(entry.path);
+      const isNote = entry.type === "file" && entry.name.toLowerCase().endsWith(".md");
+      const text = contents && isNote ? await readFile(entry.path).catch(() => null) : null;
+      const match = vaultSearch.matches(terms, entry.path, text);
+      if (!match || (entry.type === "dir" && !match.inName)) continue;
+      const result = { ...entry, snippet: text === null ? null : vaultSearch.makeSnippet(text, terms) };
+      (match.inName ? inName : inText).push(result);
+    }
+  }
+  const byPath = (a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "dir" ? -1 : 1);
+  const results = [...inName.sort(byPath), ...inText.sort(byPath)];
+  return { results: results.slice(0, 50), total: results.length, contents };
+}
+
+function renderSearchResults() {
+  const { search } = state;
+  const note = document.createElement("div");
+  note.className = "search-note";
+  note.setAttribute("role", "status");
+  const messages = [];
+  if (!search) messages.push("Searching…");
+  else if (search.error) messages.push(`Search failed: ${search.error}`);
+  else {
+    const { results, total } = search;
+    if (!total) messages.push("No notes found.");
+    else messages.push(total > results.length ? `Showing ${results.length} of ${total} results.` : `${total} result${total === 1 ? "" : "s"}.`);
+    if (search.indexing) messages.push(`Still reading your notes (${search.indexed} so far), so some may be missing.`);
+    if (!search.contents) messages.push("Only file names are searched here.");
+  }
+  note.textContent = messages.join(" ");
+  treeEl.replaceChildren(note);
+
+  for (const result of search?.results || []) {
+    const row = createRow(result);
+    row.classList.add("search-result");
+    const text = document.createElement("div");
+    text.className = "result-text";
+    const nameEl = row.querySelector(".name");
+    nameEl.replaceWith(text);
+    text.append(nameEl);
+    const folder = parentDirOf(result.path);
+    if (folder) {
+      const where = document.createElement("div");
+      where.className = "result-folder";
+      where.textContent = folder;
+      text.append(where);
+    }
+    if (result.snippet) {
+      const snippet = document.createElement("div");
+      snippet.className = "result-snippet";
+      const mark = document.createElement("mark");
+      mark.textContent = result.snippet.match;
+      snippet.append(result.snippet.before, mark, result.snippet.after);
+      text.append(snippet);
+    }
+    treeEl.append(row);
+  }
+}
+
+function setSearch(query) {
+  searchEl.value = query;
+  state.filter = query;
+  state.search = null;
+  renderTree();
+  void runSearch();
+}
+
+// Shows where the words of the current search are in the note that was just opened.
+function revealSearchMatches() {
+  const terms = vaultSearch.parseQuery(state.filter).filter((t) => t.type === "text" && !t.exclude);
+  if (!terms.length || previewEl.hidden) return;
+  const ranges = [];
+  const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode() && ranges.length < 500) {
+    const node = walker.currentNode;
+    if (node.parentElement.closest(".properties, .diagram")) continue;
+    for (const term of terms) {
+      for (const found of node.data.matchAll(vaultSearch.termPattern(term, "giu"))) {
+        const range = document.createRange();
+        range.setStart(node, found.index + found[1].length);
+        range.setEnd(node, found.index + found[0].length);
+        ranges.push(range);
+      }
+    }
+  }
+  if (window.Highlight && CSS.highlights) CSS.highlights.set("search-match", new Highlight(...ranges));
+  const first = ranges.sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b))[0];
+  if (first) scrollPreviewTo(first.startContainer.parentElement, "center");
+}
+
+// A folder in the results: leave the search and show it in the tree.
+async function showFolderInTree(dir) {
+  const parts = splitPath(dir);
+  for (let n = 1; n <= parts.length; n += 1) {
+    const parent = parts.slice(0, n).join("/");
+    await ensureDirLoaded(parent);
+    state.expandedDirs.add(parent);
+  }
+  state.selectedDir = dir;
+  setSearch("");
+  treeEl.querySelector(".tree-item.selected")?.scrollIntoView({ block: "center" });
 }
 
 async function toggleDir(dir) {
@@ -2446,6 +2722,14 @@ treeEl.addEventListener("click", async (e) => {
   }
   const clickedIcon = Boolean(e.target.closest(".icon"));
   try {
+    if (state.filter.trim()) {
+      if (type === "dir") await showFolderInTree(p);
+      else {
+        await openFile(p);
+        if (state.activeFile === p) revealSearchMatches();
+      }
+      return;
+    }
     if (type === "dir") {
       if (narrowScreen.matches) {
         // The whole row opens the folder, and the open note stays open.
@@ -2695,6 +2979,52 @@ async function toggleEditing() {
 
 editBtn.addEventListener("click", () => void toggleEditing());
 
+previewEl.addEventListener("click", (e) => {
+  if (!e.target.closest(".properties > summary")) return;
+  try {
+    localStorage.setItem("propertiesOpen", String(!e.target.closest(".properties").open));
+  } catch {}
+});
+
+// Ticks a checkbox in the note's text. The file is read again first, because it may have been
+// changed somewhere else since it was opened.
+async function toggleTask(input) {
+  const path = state.activeFile;
+  const checked = input.checked;
+  const lineNumber = Number(input.dataset.line);
+  const normalize = (text) => text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  try {
+    await runExclusive(async () => {
+      await writeActiveFile();
+      const latest = await readFile(path);
+      if (state.activeFile !== path || isEditing()) return;
+      const parts = latest.split(/(\r\n|\r|\n)/); // lines, with their line endings in between
+      const shown = editorEl.value.split("\n")[lineNumber];
+      const changedElsewhere = normalize(latest) !== editorEl.value;
+      const canTick = parts[lineNumber * 2] === shown && TASK_LINE.test(shown);
+      if (canTick) {
+        parts[lineNumber * 2] = shown.replace(TASK_LINE, `$1${checked ? "x" : " "}$3`);
+        await writeFile(path, parts.join(""));
+        if (state.activeFile !== path) return;
+      }
+      const content = canTick ? parts.join("") : latest;
+      editorEl.value = content;
+      state.activeFileContent = content;
+      setDirty(false);
+      input.closest("li").classList.toggle("done", checked);
+      if (changedElsewhere) {
+        const top = previewEl.scrollTop;
+        showPreview();
+        previewEl.scrollTop = top;
+      }
+      setStatus(canTick ? "Saved." : "This note was changed somewhere else and has been reloaded. Try again.");
+    });
+  } catch (err) {
+    input.checked = !checked;
+    setStatus(`Error: ${err.message}`);
+  }
+}
+
 previewEl.addEventListener("click", async (e) => {
   const copyBtn = e.target.closest(".diagram-copy");
   if (copyBtn) {
@@ -2706,7 +3036,22 @@ previewEl.addEventListener("click", async (e) => {
     }
     return;
   }
+  if (e.target.matches("input[data-line]")) {
+    await toggleTask(e.target);
+    return;
+  }
+  const tag = e.target.closest("[data-tag]");
+  if (tag) {
+    showPane("files");
+    setSearch(`tag:${tag.dataset.tag}`);
+    return;
+  }
   const a = e.target.closest("a");
+  if (a?.dataset.footnote) {
+    e.preventDefault();
+    scrollPreviewTo(previewEl.querySelector(`[data-footnote-text="${a.dataset.footnote}"]`), "center");
+    return;
+  }
   if (a) {
     const wl = a.dataset.wikilink;
     if (wl) {
@@ -2746,8 +3091,14 @@ document.addEventListener("keydown", async (e) => {
 });
 
 searchEl.addEventListener("input", () => {
+  const wasSearching = Boolean(state.filter.trim());
   state.filter = searchEl.value;
-  renderTree();
+  // Earlier results stay until the new ones are in, so the list doesn't flicker.
+  if (!state.filter.trim()) void runSearch();
+  else {
+    if (!wasSearching) renderTree();
+    runSearchSoon();
+  }
 });
 
 newFolderBtn.addEventListener("click", async () => {
@@ -2781,7 +3132,10 @@ function resetUiState() {
   state.activeFileContent = "";
   state.dirty = false;
   state.selectedDir = null;
-  state.filter = searchEl.value || "";
+  searchEl.value = "";
+  state.filter = "";
+  state.search = null;
+  searchRun += 1;
   editorEl.value = "";
   setActivePath("");
   setDirty(false);

@@ -3,6 +3,8 @@ const fsp = require("fs/promises");
 const fs = require("fs");
 const path = require("path");
 const { URL } = require("url");
+const { createSearchIndex } = require("./search-index.js");
+const { matches, parseQuery } = require("./public/search.js");
 
 const DEFAULT_PORT = 5173;
 const STATIC_DIR = path.join(__dirname, "public");
@@ -24,6 +26,7 @@ function parseArgs(argv) {
     if (item === "--vault") args.vault = argv[++i];
     else if (item === "--port") args.port = Number(argv[++i]);
     else if (item === "--host") args.host = argv[++i];
+    else if (item === "--index-dir") args.indexDir = argv[++i];
   }
   return args;
 }
@@ -103,6 +106,21 @@ async function listDir(vaultReal, dirRel) {
   }
   mapped.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
   return mapped;
+}
+
+// Without a search index (older Node.js), only names can be searched.
+async function searchNames(vaultReal, query, limit = 50) {
+  const terms = parseQuery(query);
+  const results = [];
+  const pending = terms.length ? [""] : [];
+  while (pending.length) {
+    for (const entry of await listDir(vaultReal, pending.pop()).catch(() => [])) {
+      if (entry.type === "dir") pending.push(entry.path);
+      if (matches(terms, entry.path, null)) results.push(entry);
+    }
+  }
+  results.sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "dir" ? -1 : 1));
+  return { results: results.slice(0, limit), total: results.length, contents: false, indexing: false };
 }
 
 async function readFileUtf8(vaultReal, fileRel) {
@@ -286,6 +304,8 @@ async function main() {
   const vaultReal = vault ? await fsp.realpath(vault) : null;
   const port = Number.isFinite(args.port) ? args.port : Number(process.env.PORT || DEFAULT_PORT);
   const host = args.host ?? process.env.HOST ?? "127.0.0.1";
+  const indexDir = args.indexDir ?? process.env.BROWSIDIAN_INDEX_DIR;
+  const searchIndex = vaultReal ? createSearchIndex(vaultReal, { dir: indexDir, shouldIgnoreName }) : null;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -534,6 +554,12 @@ async function main() {
           });
         }
 
+        if (req.method === "GET" && reqUrl.pathname === "/api/search") {
+          const query = (reqUrl.searchParams.get("q") || "").slice(0, 500);
+          const found = await searchIndex?.search(query).catch((err) => console.error(`Search: ${err.message}`));
+          return json(res, 200, found || (await searchNames(vaultReal, query)));
+        }
+
         if (req.method === "GET" && reqUrl.pathname === "/api/list") {
           const dir = reqUrl.searchParams.get("dir") || "";
           const entries = await listDir(vaultReal, dir);
@@ -565,6 +591,7 @@ async function main() {
             return json(res, 400, { error: "Expected { path, content }" });
           }
           await writeFileUtf8(vaultReal, payload.path, payload.content);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
         }
 
@@ -580,6 +607,7 @@ async function main() {
             return json(res, 400, { error: "Expected { from, to }" });
           }
           await moveFile(vaultReal, payload.from, payload.to);
+          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
           return json(res, 200, { ok: true });
         }
 
@@ -595,6 +623,7 @@ async function main() {
             return json(res, 400, { error: "Expected { from, to }" });
           }
           const files = await moveDir(vaultReal, payload.from, payload.to);
+          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
           return json(res, 200, { ok: true, files });
         }
 
@@ -610,6 +639,7 @@ async function main() {
             return json(res, 400, { error: "Expected { path }" });
           }
           await deleteFile(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
         }
 
@@ -625,6 +655,7 @@ async function main() {
             return json(res, 400, { error: "Expected { path }" });
           }
           const files = await deleteDir(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true, files });
         }
 
@@ -638,6 +669,7 @@ async function main() {
           }
           if (!payload || typeof payload.path !== "string") return json(res, 400, { error: "Expected { path }" });
           await mkdirp(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
         }
 

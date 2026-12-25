@@ -18,7 +18,7 @@ It supports four working modes:
 ## Features
 
 - Browse vault folders and files (tree view)
-- Search files by path/name (client-side filter)
+- **Full-text search** over note contents and file names, with `"exact phrases"`, `-exclusions`, `path:folder` and `tag:name`
 - Create folders and files
 - In creation dialogs, press Enter to confirm
 - New files must be Markdown (`.md`)
@@ -27,6 +27,9 @@ It supports four working modes:
 - Non-`.md` files show "File not supported" in preview
 - Obsidian **wikilinks** in preview: `[[Note]]`, `[[Note|Alias]]` (click to navigate)
 - Basic Markdown tables in preview
+- **Properties** (the YAML block at the top of a note) shown as a list
+- **Checkboxes** that can be ticked in preview, nested lists, footnotes, `==highlights==` and `~~strikethrough~~`
+- Click a **tag** to find the notes that use it
 - **Images** from the vault in preview: `![[image.png]]`, `![alt](image.png)` (Server and Browser modes)
 - **Mermaid diagrams** in preview (flowcharts, sequence diagrams, charts…), following the Dark / Light theme
 - Drag & drop a file onto a folder to move it
@@ -188,26 +191,48 @@ git rebase origin/main
 
 The preview is intentionally simple (no external dependencies; Mermaid is bundled in `public/vendor`). It supports:
 
-- Headings (`#` to `####`)
+- Properties: simple YAML (text, lists). A block it cannot read is shown as plain text.
+- Headings (`#` to `######`)
 - Paragraphs
 - Line breaks inside paragraphs (single newline → line break)
-- Bold/italic
+- Bold/italic, `~~strikethrough~~`, `==highlight==`
+- Nested lists, and `- [ ]` checkboxes: ticking one saves the note
+- Footnotes: `[^1]` with `[^1]: text`
 - Inline code and fenced code blocks (```` ``` ```` or `~~~`), including blocks indented inside a list
 - Mermaid diagrams in ```` ```mermaid ```` blocks
 - Blockquotes
 - Horizontal rules
-- Links: `[label](https://example.com)`
+- Links: `[label](https://example.com)`, plain web addresses, and relative links to notes: `[label](Note.md)`
 - Images: `![alt](https://example.com/image.png)`, `![alt](images/photo.png)`, `![[photo.png]]`, with an optional width: `![[photo.png|300]]`
 - Tables (header + separator row)
-- Obsidian wikilinks: `[[Note]]`, `[[Note|Alias]]`
+- Obsidian wikilinks: `[[Note]]`, `[[Note|Alias]]`, `[[Note#Heading]]`, `[[#Heading]]`
 
 Notes:
 
-- Section anchors in wikilinks (e.g. `[[Note#Heading]]`) are ignored for now (the file opens, but it does not scroll).
 - Mermaid is only downloaded when a note contains a diagram. A diagram with a syntax error shows the error and its source.
 - Hover a diagram for **Copy source**.
 - Vault images are looked up next to the note, then from the vault root, then by file name anywhere in the vault. They are not available in Demo and Dropbox modes yet.
 - Table alignment markers are ignored (rendered as a normal table).
+
+## Search
+
+| Type | To find |
+|---|---|
+| `travel plan` | Notes with both words, or words that start with them |
+| `"travel plan"` | The exact phrase |
+| `travel -work` | Notes with the first word but not the second |
+| `path:projects plan` | Only in files whose path contains `projects` |
+| `tag:idea` | Notes with the tag `#idea` or `#idea/...` |
+
+A single letter only matches as a word of its own. Upper and lower case are the same. Files whose name matches come first, then the most recently changed.
+
+In **Server mode**, notes are searched with an index on disk, so searches stay fast in large vaults (a few milliseconds with 30,000 notes). It is built in the background the first time the server starts and then follows your changes, including those made in Obsidian.
+
+- Searching inside notes needs Node.js 22.16 or newer. With older versions, only file names are searched.
+- The index is stored outside the vault, in `~/.cache/browsidian`. It contains the words of your notes. Change the folder with `--index-dir` or `BROWSIDIAN_INDEX_DIR`. It is safe to delete while the server is stopped.
+- On drives that do not report changes (some network drives), changes made outside the app can take a few minutes to show up in search.
+
+In **Browser** and **Demo** modes, notes are read one by one for each search, which is slower in large vaults. In **Dropbox mode**, only file names are searched.
 
 ## Security model
 

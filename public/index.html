@@ -137,7 +137,7 @@
               </div>
             </div>
           </div>
-          <input id="search" class="search" placeholder="Search files…" autocomplete="off" hidden />
+          <input id="search" class="search" type="search" placeholder="Search notes…" aria-label="Search notes" enterkeyhint="search" autocomplete="off" hidden />
           <div id="createActions" class="actions" hidden>
             <button id="newFileBtn" class="btn">
               <svg class="icon-svg" aria-hidden="true"><use href="#i-plus"></use></svg>
@@ -301,6 +301,7 @@
       <button id="contextDeleteFolder" class="context-item" type="button" data-for="dir">Delete folder</button>
     </div>
 
+    <script src="/search.js"></script>
     <script src="/app.js" type="module"></script>
   </body>
 </html>
