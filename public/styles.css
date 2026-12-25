@@ -413,7 +413,7 @@ body {
   border-left: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 
-.main {
+.app > .main {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1040,7 +1040,7 @@ body {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
 
-  .main {
+  .app > .main {
     display: contents;
   }
 
