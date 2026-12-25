@@ -669,8 +669,7 @@ function renderMarkdownBasic(md) {
   const lines = (md ?? "").toString().replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   let i = 0;
   let html = "";
-  let inCode = false;
-  let codeFence = "";
+  let fence = null; // open code block: { marker, indent, lang, lines, inList }
   let listType = null; // "ul" | "ol"
   let inBlockquote = false;
 
@@ -681,6 +680,17 @@ function renderMarkdownBasic(md) {
   const closeBlockquote = () => {
     if (inBlockquote) html += "</blockquote>";
     inBlockquote = false;
+  };
+
+  const closeFence = () => {
+    const code = fence.lines.join("\n");
+    let block = `<pre><code>${escapeHtml(code)}</code></pre>`;
+    // Diagrams start as their source and are drawn by renderDiagrams().
+    if (fence.lang === "mermaid") block = `<div class="diagram" data-mermaid="${encodeURIComponent(code)}">${block}</div>`;
+    // An indented block belongs to the list item above it.
+    if (fence.inList) html = `${html.slice(0, -"</li>".length)}${block}</li>`;
+    else html += block;
+    fence = null;
   };
 
   const inline = (text) => {
@@ -767,25 +777,27 @@ function renderMarkdownBasic(md) {
     const line = raw;
     i += 1;
 
-    const fenceMatch = line.match(/^```(.*)$/);
-    if (fenceMatch) {
-      flushParagraph(paragraph);
-      closeList();
-      closeBlockquote();
-      if (!inCode) {
-        inCode = true;
-        codeFence = fenceMatch[1] || "";
-        html += `<pre><code>`;
-      } else {
-        inCode = false;
-        codeFence = "";
-        html += `</code></pre>`;
-      }
+    if (fence) {
+      const close = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (close && close[1].startsWith(fence.marker)) closeFence();
+      else fence.lines.push(line.replace(fence.indent, ""));
       continue;
     }
 
-    if (inCode) {
-      html += `${escapeHtml(line)}\n`;
+    const fenceMatch = line.match(/^(\s*)(`{3,}|~{3,})\s*([^`]*)$/);
+    if (fenceMatch) {
+      const [, indent, marker, info] = fenceMatch;
+      flushParagraph(paragraph);
+      closeBlockquote();
+      const inList = Boolean(listType && indent && html.endsWith("</li>"));
+      if (!inList) closeList();
+      fence = {
+        marker,
+        indent: new RegExp(`^\\s{0,${indent.length}}`),
+        lang: info.trim().split(/\s+/)[0].toLowerCase(),
+        lines: [],
+        inList
+      };
       continue;
     }
 
@@ -882,12 +894,119 @@ function renderMarkdownBasic(md) {
     paragraph.push(line.trim());
   }
 
+  if (fence) closeFence();
   flushParagraph(paragraph);
   closeList();
   closeBlockquote();
-  if (inCode) html += `</code></pre>`;
   if (!html) return `<div class="muted">Empty document. Click Edit to start writing.</div>`;
   return html;
+}
+
+const MERMAID_SRC = "/vendor/mermaid-13.0.0.min.js";
+let mermaidPromise = null;
+let diagramRun = 0;
+let diagramSeq = 0;
+
+// Mermaid is large, so it is only loaded once a note contains a diagram.
+function loadMermaid() {
+  mermaidPromise ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = MERMAID_SRC;
+    script.onload = () => resolve(window.mermaid);
+    script.onerror = () => {
+      script.remove();
+      mermaidPromise = null;
+      reject(new Error("Could not load the diagram library"));
+    };
+    document.head.appendChild(script);
+  });
+  return mermaidPromise;
+}
+
+function mermaidConfig() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name) => css.getPropertyValue(name).trim();
+  const [panel, panel2, text, muted, accent, accent2] = ["--panel", "--panel-2", "--text", "--muted", "--accent", "--accent-2"].map(token);
+  return {
+    startOnLoad: false,
+    securityLevel: "strict",
+    suppressErrorRendering: true,
+    theme: "base",
+    themeVariables: {
+      darkMode: document.documentElement.dataset.theme !== "light",
+      fontFamily: token("--sans"),
+      background: panel,
+      primaryColor: panel2,
+      primaryTextColor: text,
+      primaryBorderColor: accent,
+      textColor: text,
+      lineColor: muted,
+      edgeLabelBackground: panel,
+      xyChart: { backgroundColor: panel, plotColorPalette: [accent, accent2, token("--danger"), muted].join(",") }
+    }
+  };
+}
+
+function fitDiagram(svg) {
+  const width = svg.viewBox?.baseVal?.width;
+  if (!width) return;
+  // Shrink to fit, but only down to 60%: past that, scroll instead of becoming unreadable.
+  svg.style.width = "100%";
+  svg.style.maxWidth = `${width}px`;
+  svg.style.minWidth = `${Math.round(width * 0.6)}px`;
+}
+
+async function renderDiagrams() {
+  const run = ++diagramRun;
+  const blocks = [...previewEl.querySelectorAll("[data-mermaid]")];
+  if (!blocks.length) return;
+
+  const showError = (block, source, message) => {
+    const error = document.createElement("div");
+    error.className = "diagram-error";
+    error.textContent = `Diagram error: ${message}`;
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = source;
+    pre.appendChild(code);
+    block.replaceChildren(error, pre);
+  };
+
+  let mermaid = null;
+  let loadError = null;
+  try {
+    mermaid = await loadMermaid();
+  } catch (err) {
+    loadError = err;
+  }
+  if (run !== diagramRun) return;
+  mermaid?.initialize(mermaidConfig());
+
+  for (const block of blocks) {
+    const source = decodeURIComponent(block.dataset.mermaid);
+    try {
+      if (loadError) throw loadError;
+      const { svg } = await mermaid.render(`diagram-${++diagramSeq}`, source);
+      // Another note, or the other theme, is being shown by now.
+      if (run !== diagramRun) return;
+      const canvas = document.createElement("div");
+      canvas.className = "diagram-canvas";
+      canvas.innerHTML = svg;
+      canvas.querySelectorAll("svg").forEach(fitDiagram);
+      canvas.querySelectorAll("a").forEach((a) => {
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noreferrer noopener");
+      });
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "btn diagram-copy";
+      copy.textContent = "Copy source";
+      block.replaceChildren(canvas, copy);
+    } catch (err) {
+      if (run !== diagramRun) return;
+      showError(block, source, err?.message || String(err));
+    }
+  }
 }
 
 function canEditActiveFile() {
@@ -917,6 +1036,7 @@ function showPreview() {
       : `<div class="muted">File not supported</div>`
     : `<div class="muted">Select a file on the left…</div>`;
   updateEditBtn();
+  void renderDiagrams();
 }
 
 function showEditor({ focus } = { focus: true }) {
@@ -1097,6 +1217,7 @@ function applyTheme(theme) {
   try {
     localStorage.setItem("theme", t);
   } catch {}
+  void renderDiagrams();
 }
 
 function setMode(nextMode) {
@@ -2365,6 +2486,16 @@ async function toggleEditing() {
 editBtn.addEventListener("click", () => void toggleEditing());
 
 previewEl.addEventListener("click", async (e) => {
+  const copyBtn = e.target.closest(".diagram-copy");
+  if (copyBtn) {
+    try {
+      await navigator.clipboard.writeText(decodeURIComponent(copyBtn.closest("[data-mermaid]").dataset.mermaid));
+      setStatus("Diagram source copied.");
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+    return;
+  }
   const a = e.target.closest("a");
   if (a) {
     const wl = a.dataset.wikilink;

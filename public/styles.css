@@ -586,6 +586,51 @@ body {
   padding: 0;
 }
 
+.diagram {
+  position: relative;
+  margin: 12px 0;
+}
+
+.diagram-canvas {
+  overflow-x: auto;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-surface);
+}
+
+.diagram-canvas svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  background: var(--panel);
+  opacity: 0;
+}
+
+.diagram:hover .diagram-copy,
+.diagram-copy:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .diagram-copy {
+    opacity: 1;
+  }
+}
+
+.diagram-error {
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 .preview blockquote {
   margin: 0.6em 0;
   padding: 0.2em 0 0.2em 12px;

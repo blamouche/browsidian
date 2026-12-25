@@ -248,7 +248,8 @@ async function serveStatic(reqUrl, res) {
     res.writeHead(200, {
       "Content-Type": guessContentType(abs),
       "Content-Length": st.size,
-      "Cache-Control": "no-store"
+      // Vendored files carry their version in the name, so they can be cached for good.
+      "Cache-Control": pathname.startsWith("/vendor/") ? "public, max-age=31536000, immutable" : "no-store"
     });
     fs.createReadStream(abs).pipe(res);
     return true;
