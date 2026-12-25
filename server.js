@@ -212,7 +212,29 @@ function guessContentType(filePath) {
   if (ext === ".png") return "image/png";
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".ico") return "image/x-icon";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".bmp") return "image/bmp";
   return "application/octet-stream";
+}
+
+async function sendImage(vaultReal, fileRel, res) {
+  const abs = ensureInsideVault(vaultReal, fileRel);
+  const type = guessContentType(abs);
+  if (!type.startsWith("image/")) throw Object.assign(new Error("Not an image"), { statusCode: 400 });
+  const st = await fsp.stat(abs).catch(() => null);
+  if (!st || !st.isFile()) throw Object.assign(new Error("Image not found"), { statusCode: 404 });
+  const content = await fsp.readFile(abs);
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": content.length,
+    "Cache-Control": "no-store",
+    // An SVG opened directly must not be able to run scripts on this origin.
+    "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.end(content);
 }
 
 async function serveStatic(reqUrl, res) {
@@ -523,6 +545,12 @@ async function main() {
           if (!filePath) return json(res, 400, { error: "Missing path" });
           const content = await readFileUtf8(vaultReal, filePath);
           return json(res, 200, { path: filePath, content });
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/image") {
+          const filePath = reqUrl.searchParams.get("path");
+          if (!filePath) return json(res, 400, { error: "Missing path" });
+          return await sendImage(vaultReal, filePath, res);
         }
 
         if (req.method === "PUT" && reqUrl.pathname === "/api/write") {

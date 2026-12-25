@@ -586,6 +586,10 @@ function safeHref(href) {
   return raw;
 }
 
+function isImagePath(pathStr) {
+  return /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico)$/i.test(pathStr || "");
+}
+
 function stripMdExtension(pathStr) {
   const s = (pathStr || "").toString();
   return s.toLowerCase().endsWith(".md") ? s.slice(0, -3) : s;
@@ -611,7 +615,7 @@ async function ensureFileIndex() {
         }
         if (entry.type !== "file") continue;
         const lower = entry.name.toLowerCase();
-        if (!lower.endsWith(".md")) continue;
+        if (!lower.endsWith(".md") && !isImagePath(lower)) continue;
         const key = stripMdExtension(entry.name).toLowerCase();
         const existing = index.get(key);
         if (existing) existing.push(entry.path);
@@ -693,6 +697,20 @@ function renderMarkdownBasic(md) {
     fence = null;
   };
 
+  const imageHtml = (src, label) => {
+    // Obsidian puts the size in the label: "300", "300x200" or "Caption|300".
+    const parts = (label || "").split("|");
+    const size = parts[parts.length - 1].trim().match(/^(\d+)(?:x(\d+))?$/);
+    if (size) parts.pop();
+    const attrs = [`alt="${escapeHtml(parts.join("|").trim())}"`];
+    if (size) attrs.push(`width="${size[1]}"`);
+    if (size?.[2]) attrs.push(`height="${size[2]}"`);
+    // Files in the vault are loaded by renderVaultImages().
+    const external = /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src);
+    attrs.push(external ? `src="${escapeHtml(src)}" loading="lazy"` : `data-vault-image="${escapeHtml(src)}"`);
+    return `<img ${attrs.join(" ")} />`;
+  };
+
   const inline = (text) => {
     const tokens = [];
     const tokenFor = (htmlFragment) => {
@@ -705,6 +723,22 @@ function renderMarkdownBasic(md) {
 
     // Inline code first to avoid parsing tags/links inside it.
     s = s.replaceAll(/`([^`]+)`/g, (_m, code) => tokenFor(`<code>${escapeHtml(code)}</code>`));
+
+    // Images: ![[image.png]], ![[image.png|300]] and ![alt](image.png)
+    s = s.replaceAll(/!\[\[([^\]]+)\]\]/g, (match, inner) => {
+      const [target, ...rest] = inner.split("|");
+      const src = target.split("#")[0].trim();
+      return isImagePath(src) ? tokenFor(imageHtml(src, rest.join("|"))) : match;
+    });
+    s = s.replaceAll(/!\[([^\]]*)\]\(\s*(<[^>]+>|[^)]+?)(?:\s+"[^"]*")?\s*\)/g, (_m, alt, href) => {
+      const src = safeHref(href.replace(/^<(.*)>$/, "$1"));
+      if (!src) return "";
+      let decoded = src;
+      try {
+        decoded = decodeURIComponent(src);
+      } catch {}
+      return tokenFor(imageHtml(/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src) ? src : decoded, alt));
+    });
 
     s = s.replaceAll(/\[\[([^\]]+)\]\]/g, (_m, inner) => {
       const [left, ...rest] = (inner || "").split("|");
@@ -728,13 +762,6 @@ function renderMarkdownBasic(md) {
     s = escapeHtml(s);
     s = s.replaceAll(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replaceAll(/\*([^*]+)\*/g, "<em>$1</em>");
-    s = s.replaceAll(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, href) => {
-      const safe = safeHref(href);
-      if (!safe) return "";
-      const srcEsc = escapeHtml(safe);
-      const altEsc = escapeHtml((alt || "").toString());
-      return `<img src="${srcEsc}" alt="${altEsc}" loading="lazy" />`;
-    });
     s = s.replaceAll(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, href) => {
       const safe = safeHref(href);
       const labelEsc = label;
@@ -744,7 +771,7 @@ function renderMarkdownBasic(md) {
       return `<a href="${hrefEsc}"${rel}>${labelEsc}</a>`;
     });
 
-    for (const t of tokens) s = s.replaceAll(t.id, t.html);
+    for (const t of tokens) s = s.replaceAll(t.id, () => t.html);
     return s;
   };
 
@@ -902,6 +929,68 @@ function renderMarkdownBasic(md) {
   return html;
 }
 
+let imageRun = 0;
+let imageUrls = [];
+
+async function readImage(rel) {
+  if (state.mode === "browser") return await (await getFileHandleByPath(rel, { create: false })).getFile();
+  if (state.mode !== "server") throw new Error("Images are not supported in this mode");
+  const res = await fetch(`/api/image?path=${encodeURIComponent(rel)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.blob();
+}
+
+// "../img/a.png" seen from "Notes/Sub" -> "Notes/img/a.png"; null when it leaves the vault.
+function resolveVaultPath(baseDir, target) {
+  const out = splitPath(baseDir);
+  for (const part of splitPath(target)) {
+    if (part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (!out.length) return null;
+    else out.pop();
+  }
+  return out.join("/");
+}
+
+// Looks next to the note, then from the vault root, then (like Obsidian) by name anywhere.
+async function findImage(noteDir, target) {
+  const candidates = [target.startsWith("/") ? null : resolveVaultPath(noteDir, target), resolveVaultPath("", target)];
+  for (const path of new Set(candidates.filter((p) => isImagePath(p)))) {
+    try {
+      return await readImage(path);
+    } catch {}
+  }
+  const matches = (await ensureFileIndex()).get(basenameOf(target).toLowerCase()) || [];
+  const match = matches.find((p) => isImagePath(p));
+  return match ? await readImage(match) : null;
+}
+
+async function renderVaultImages() {
+  const run = ++imageRun;
+  imageUrls.forEach((url) => URL.revokeObjectURL(url));
+  imageUrls = [];
+  const noteDir = parentDirOf(state.activeFile || "");
+  await Promise.all(
+    [...previewEl.querySelectorAll("img[data-vault-image]")].map(async (img) => {
+      const target = img.dataset.vaultImage;
+      const blob = await findImage(noteDir, target).catch(() => null);
+      if (run !== imageRun) return;
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        imageUrls.push(url);
+        img.src = url;
+      } else if (target.startsWith("/")) {
+        img.src = target; // Not in the vault: an asset of the app itself, or a missing file.
+      } else {
+        const missing = document.createElement("span");
+        missing.className = "muted";
+        missing.textContent = `Image not found: ${target}`;
+        img.replaceWith(missing);
+      }
+    })
+  );
+}
+
 const MERMAID_SRC = "/vendor/mermaid-13.0.0.min.js";
 let mermaidPromise = null;
 let diagramRun = 0;
@@ -1036,6 +1125,7 @@ function showPreview() {
       : `<div class="muted">File not supported</div>`
     : `<div class="muted">Select a file on the left…</div>`;
   updateEditBtn();
+  void renderVaultImages();
   void renderDiagrams();
 }
 

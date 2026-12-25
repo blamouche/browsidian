@@ -27,6 +27,7 @@ It supports four working modes:
 - Non-`.md` files show "File not supported" in preview
 - Obsidian **wikilinks** in preview: `[[Note]]`, `[[Note|Alias]]` (click to navigate)
 - Basic Markdown tables in preview
+- **Images** from the vault in preview: `![[image.png]]`, `![alt](image.png)` (Server and Browser modes)
 - **Mermaid diagrams** in preview (flowcharts, sequence diagrams, charts…), following the Dark / Light theme
 - Drag & drop a file onto a folder to move it
 - Right-click a file or folder to **rename**, **move** or **delete** it
@@ -192,7 +193,7 @@ The preview is intentionally simple (no external dependencies; Mermaid is bundle
 - Blockquotes
 - Horizontal rules
 - Links: `[label](https://example.com)`
-- Images: `![alt](/img/browsidian.png)`
+- Images: `![alt](https://example.com/image.png)`, `![alt](images/photo.png)`, `![[photo.png]]`, with an optional width: `![[photo.png|300]]`
 - Tables (header + separator row)
 - Obsidian wikilinks: `[[Note]]`, `[[Note|Alias]]`
 
@@ -201,6 +202,7 @@ Notes:
 - Section anchors in wikilinks (e.g. `[[Note#Heading]]`) are ignored for now (the file opens, but it does not scroll).
 - Mermaid is only downloaded when a note contains a diagram. A diagram with a syntax error shows the error and its source.
 - Hover a diagram for **Copy source**.
+- Vault images are looked up next to the note, then from the vault root, then by file name anywhere in the vault. They are not available in Demo and Dropbox modes yet.
 - Table alignment markers are ignored (rendered as a normal table).
 
 ## Security model
