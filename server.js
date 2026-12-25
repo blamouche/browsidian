@@ -3,6 +3,8 @@ const fsp = require("fs/promises");
 const fs = require("fs");
 const path = require("path");
 const { URL } = require("url");
+const { createSearchIndex } = require("./search-index.js");
+const { matches, parseQuery } = require("./public/search.js");
 
 const DEFAULT_PORT = 5173;
 const STATIC_DIR = path.join(__dirname, "public");
@@ -24,6 +26,7 @@ function parseArgs(argv) {
     if (item === "--vault") args.vault = argv[++i];
     else if (item === "--port") args.port = Number(argv[++i]);
     else if (item === "--host") args.host = argv[++i];
+    else if (item === "--index-dir") args.indexDir = argv[++i];
   }
   return args;
 }
@@ -105,6 +108,21 @@ async function listDir(vaultReal, dirRel) {
   return mapped;
 }
 
+// Without a search index (older Node.js), only names can be searched.
+async function searchNames(vaultReal, query, limit = 50) {
+  const terms = parseQuery(query);
+  const results = [];
+  const pending = terms.length ? [""] : [];
+  while (pending.length) {
+    for (const entry of await listDir(vaultReal, pending.pop()).catch(() => [])) {
+      if (entry.type === "dir") pending.push(entry.path);
+      if (matches(terms, entry.path, null)) results.push(entry);
+    }
+  }
+  results.sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "dir" ? -1 : 1));
+  return { results: results.slice(0, limit), total: results.length, contents: false, indexing: false };
+}
+
 async function readFileUtf8(vaultReal, fileRel) {
   const abs = ensureInsideVault(vaultReal, fileRel);
   const st = await fsp.stat(abs);
@@ -140,6 +158,64 @@ async function deleteFile(vaultReal, fileRel) {
   await fsp.unlink(abs);
 }
 
+async function deleteDir(vaultReal, dirRel) {
+  const abs = ensureInsideVault(vaultReal, dirRel);
+  if (abs === vaultReal) throw Object.assign(new Error("Refusing to delete the vault root"), { statusCode: 400 });
+  const st = await fsp.lstat(abs);
+  if (!st.isDirectory()) throw Object.assign(new Error("Not a directory"), { statusCode: 400 });
+  // Unlink file-by-file (deepest first) so tools watching the vault (sync, backup)
+  // see a delete event for every note, not just for the folder.
+  let files = 0;
+  const walk = async (dir) => {
+    for (const ent of await fsp.readdir(dir, { withFileTypes: true })) {
+      const entAbs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(entAbs);
+      } else {
+        await fsp.unlink(entAbs);
+        files += 1;
+      }
+    }
+    await fsp.rmdir(dir);
+  };
+  await walk(abs);
+  return files;
+}
+
+async function moveDir(vaultReal, fromRel, toRel) {
+  const fromAbs = ensureInsideVault(vaultReal, fromRel);
+  const toAbs = ensureInsideVault(vaultReal, toRel);
+  if (fromAbs === vaultReal) throw Object.assign(new Error("Refusing to move the vault root"), { statusCode: 400 });
+  if (toAbs === fromAbs || toAbs.startsWith(fromAbs + path.sep)) {
+    throw Object.assign(new Error("Can't move a folder into itself"), { statusCode: 400 });
+  }
+  const fromSt = await fsp.lstat(fromAbs).catch(() => null);
+  if (!fromSt || !fromSt.isDirectory()) throw Object.assign(new Error("Source is not a directory"), { statusCode: 400 });
+  const parentSt = await fsp.stat(path.dirname(toAbs)).catch(() => null);
+  if (!parentSt || !parentSt.isDirectory()) throw Object.assign(new Error("Destination directory not found"), { statusCode: 400 });
+  const existing = await fsp.lstat(toAbs).catch(() => null);
+  if (existing) throw Object.assign(new Error("Destination already exists"), { statusCode: 409 });
+  // Move file-by-file so tools watching the vault (sync, backup) see an event for
+  // every note, not just for the folder.
+  let files = 0;
+  const walk = async (src, dest) => {
+    await fsp.mkdir(dest);
+    for (const ent of await fsp.readdir(src, { withFileTypes: true })) {
+      const srcEnt = path.join(src, ent.name);
+      const destEnt = path.join(dest, ent.name);
+      if (ent.isDirectory()) {
+        await walk(srcEnt, destEnt);
+      } else {
+        await fsp.rename(srcEnt, destEnt);
+        files += 1;
+      }
+    }
+    await fsp.rmdir(src);
+  };
+  await walk(fromAbs, toAbs);
+  return files;
+}
+
 async function mkdirp(vaultReal, dirRel) {
   const abs = ensureInsideVault(vaultReal, dirRel);
   await fsp.mkdir(abs, { recursive: true });
@@ -154,7 +230,29 @@ function guessContentType(filePath) {
   if (ext === ".png") return "image/png";
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".ico") return "image/x-icon";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".bmp") return "image/bmp";
   return "application/octet-stream";
+}
+
+async function sendImage(vaultReal, fileRel, res) {
+  const abs = ensureInsideVault(vaultReal, fileRel);
+  const type = guessContentType(abs);
+  if (!type.startsWith("image/")) throw Object.assign(new Error("Not an image"), { statusCode: 400 });
+  const st = await fsp.stat(abs).catch(() => null);
+  if (!st || !st.isFile()) throw Object.assign(new Error("Image not found"), { statusCode: 404 });
+  const content = await fsp.readFile(abs);
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": content.length,
+    "Cache-Control": "no-store",
+    // An SVG opened directly must not be able to run scripts on this origin.
+    "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.end(content);
 }
 
 async function serveStatic(reqUrl, res) {
@@ -190,7 +288,8 @@ async function serveStatic(reqUrl, res) {
     res.writeHead(200, {
       "Content-Type": guessContentType(abs),
       "Content-Length": st.size,
-      "Cache-Control": "no-store"
+      // Vendored files carry their version in the name, so they can be cached for good.
+      "Cache-Control": pathname.startsWith("/vendor/") ? "public, max-age=31536000, immutable" : "no-store"
     });
     fs.createReadStream(abs).pipe(res);
     return true;
@@ -205,6 +304,8 @@ async function main() {
   const vaultReal = vault ? await fsp.realpath(vault) : null;
   const port = Number.isFinite(args.port) ? args.port : Number(process.env.PORT || DEFAULT_PORT);
   const host = args.host ?? process.env.HOST ?? "127.0.0.1";
+  const indexDir = args.indexDir ?? process.env.BROWSIDIAN_INDEX_DIR;
+  const searchIndex = vaultReal ? createSearchIndex(vaultReal, { dir: indexDir, shouldIgnoreName }) : null;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -453,6 +554,12 @@ async function main() {
           });
         }
 
+        if (req.method === "GET" && reqUrl.pathname === "/api/search") {
+          const query = (reqUrl.searchParams.get("q") || "").slice(0, 500);
+          const found = await searchIndex?.search(query).catch((err) => console.error(`Search: ${err.message}`));
+          return json(res, 200, found || (await searchNames(vaultReal, query)));
+        }
+
         if (req.method === "GET" && reqUrl.pathname === "/api/list") {
           const dir = reqUrl.searchParams.get("dir") || "";
           const entries = await listDir(vaultReal, dir);
@@ -464,6 +571,12 @@ async function main() {
           if (!filePath) return json(res, 400, { error: "Missing path" });
           const content = await readFileUtf8(vaultReal, filePath);
           return json(res, 200, { path: filePath, content });
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/image") {
+          const filePath = reqUrl.searchParams.get("path");
+          if (!filePath) return json(res, 400, { error: "Missing path" });
+          return await sendImage(vaultReal, filePath, res);
         }
 
         if (req.method === "PUT" && reqUrl.pathname === "/api/write") {
@@ -478,6 +591,7 @@ async function main() {
             return json(res, 400, { error: "Expected { path, content }" });
           }
           await writeFileUtf8(vaultReal, payload.path, payload.content);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
         }
 
@@ -493,7 +607,24 @@ async function main() {
             return json(res, 400, { error: "Expected { from, to }" });
           }
           await moveFile(vaultReal, payload.from, payload.to);
+          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
           return json(res, 200, { ok: true });
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/movedir") {
+          const bodyBuf = await readBody(req, 1024 * 1024);
+          let payload;
+          try {
+            payload = JSON.parse(bodyBuf.toString("utf8") || "{}");
+          } catch {
+            return json(res, 400, { error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload.from !== "string" || typeof payload.to !== "string") {
+            return json(res, 400, { error: "Expected { from, to }" });
+          }
+          const files = await moveDir(vaultReal, payload.from, payload.to);
+          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
+          return json(res, 200, { ok: true, files });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/delete") {
@@ -508,7 +639,24 @@ async function main() {
             return json(res, 400, { error: "Expected { path }" });
           }
           await deleteFile(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/rmdir") {
+          const bodyBuf = await readBody(req, 1024 * 1024);
+          let payload;
+          try {
+            payload = JSON.parse(bodyBuf.toString("utf8") || "{}");
+          } catch {
+            return json(res, 400, { error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload.path !== "string") {
+            return json(res, 400, { error: "Expected { path }" });
+          }
+          const files = await deleteDir(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
+          return json(res, 200, { ok: true, files });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/mkdir") {
@@ -521,6 +669,7 @@ async function main() {
           }
           if (!payload || typeof payload.path !== "string") return json(res, 400, { error: "Expected { path }" });
           await mkdirp(vaultReal, payload.path);
+          searchIndex?.touch(safeRelPath(payload.path));
           return json(res, 200, { ok: true });
         }
 
