@@ -23,13 +23,17 @@ It supports four working modes:
 - In creation dialogs, press Enter to confirm
 - New files must be Markdown (`.md`)
 - Edit Markdown with **auto-save** (~1s inactivity) and **Ctrl+S**
-- **Preview mode** (basic Markdown → HTML) when not focused; click to edit Markdown
+- **Preview mode** (basic Markdown → HTML) by default, so text can be selected and copied; **Edit** button (or **Ctrl+E**) to edit Markdown
 - Non-`.md` files show "File not supported" in preview
 - Obsidian **wikilinks** in preview: `[[Note]]`, `[[Note|Alias]]` (click to navigate)
 - Basic Markdown tables in preview
+- **Images** from the vault in preview: `![[image.png]]`, `![alt](image.png)` (Server and Browser modes)
+- **Mermaid diagrams** in preview (flowcharts, sequence diagrams, charts…), following the Dark / Light theme
 - Drag & drop a file onto a folder to move it
+- Right-click a file or folder to **rename**, **move** or **delete** it
 - Click a folder to select it (used as default destination for new files/folders)
 - Dark / Light mode toggle (persisted in `localStorage`)
+- **Phone-friendly**: one screen at a time (files or note), with a **⋯** button for rename / move / delete
 - Subtle, consistent UI styling (dark + light)
 - Flat, subtle SVG icon set (no external dependencies)
 - App logo + favicon
@@ -83,7 +87,7 @@ Open the app, then click **Choose local vault** and select your vault folder.
 ### Demo mode
 
 If your browser (or an automation agent) cannot use the folder picker, click **Try demo vault** in the “Open a vault” dialog.
-The demo opens `Welcome.md` by default.
+The demo opens `Welcome.md` by default. `Diagrams.md` shows examples of Mermaid diagrams and charts.
 
 ### Dropbox mode
 
@@ -150,8 +154,16 @@ git rebase origin/main
 
 - **Preview vs Edit**
   - When a file is opened, the app shows an HTML preview.
-  - Click the preview to switch to Markdown editing.
-  - When the editor loses focus, it switches back to preview.
+  - Click **Edit** (or press **Ctrl+E**) to switch to Markdown editing. Clicking the preview only follows links, so text can be selected and copied.
+  - The editor stays open until you click **Done** (or press **Ctrl+E** / **Esc**), including after a save or when the window loses focus.
+  - New files open directly in the editor.
+- **Small screens** (up to 900px wide)
+  - Shows either the file list or the note. Opening a note shows it; **Files** goes back to the list without closing the note.
+  - Tapping a folder opens or closes it. Tap **⋯** on a row for **Rename…**, **Move…** and **Delete**.
+- **Note links**
+  - Opening a note puts it in the address bar as `?note=<path relative to the vault>` (for example `/?note=Projects/Plan.md`).
+  - Loading that URL opens the note directly and expands its folders in the tree, so the URL can be shared or bookmarked.
+  - Browser Back/Forward move between the notes you opened; renaming or moving the open note updates the URL in place.
 - **Vault controls**
   - Change/Disconnect actions are shown next to the current vault name.
 - **Folder selection**
@@ -162,30 +174,39 @@ git rebase origin/main
   - When a folder path is pre-filled (ending with `/`), the cursor is placed at the end (no auto-selection).
 - **Saving**
   - Auto-save runs after ~1.2s without typing (when a file is dirty).
+  - Pending changes are saved when you click **Done** or open another note.
   - You can always press **Ctrl+S** (or click **Save**) to save immediately.
-- **Moving files**
+- **Renaming, moving and deleting**
+  - Right-click a file or folder in the tree for **Rename…**, **Move…** and **Delete**.
+  - **Move…** lets you type a destination folder or click through folders to it. A folder that doesn't exist is created.
+  - Moving or renaming the open note (or a folder containing it) keeps it open. Existing files are never overwritten.
+  - Wikilinks in other notes are not rewritten.
   - Drag a file from the tree and drop it on a folder to move it there (a confirmation dialog is shown).
   - You can also drop on empty tree space to move into the selected folder (or the vault root if none is selected).
 
 ## Markdown preview support (basic)
 
-The preview is intentionally simple (no external dependencies). It supports:
+The preview is intentionally simple (no external dependencies; Mermaid is bundled in `public/vendor`). It supports:
 
 - Headings (`#` to `####`)
 - Paragraphs
 - Line breaks inside paragraphs (single newline → line break)
 - Bold/italic
-- Inline code and fenced code blocks (```…```)
+- Inline code and fenced code blocks (```` ``` ```` or `~~~`), including blocks indented inside a list
+- Mermaid diagrams in ```` ```mermaid ```` blocks
 - Blockquotes
 - Horizontal rules
 - Links: `[label](https://example.com)`
-- Images: `![alt](/img/browsidian.png)`
+- Images: `![alt](https://example.com/image.png)`, `![alt](images/photo.png)`, `![[photo.png]]`, with an optional width: `![[photo.png|300]]`
 - Tables (header + separator row)
 - Obsidian wikilinks: `[[Note]]`, `[[Note|Alias]]`
 
 Notes:
 
 - Section anchors in wikilinks (e.g. `[[Note#Heading]]`) are ignored for now (the file opens, but it does not scroll).
+- Mermaid is only downloaded when a note contains a diagram. A diagram with a syntax error shows the error and its source.
+- Hover a diagram for **Copy source**.
+- Vault images are looked up next to the note, then from the vault root, then by file name anywhere in the vault. They are not available in Demo and Dropbox modes yet.
 - Table alignment markers are ignored (rendered as a normal table).
 
 ## Security model

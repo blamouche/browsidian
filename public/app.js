@@ -3,7 +3,11 @@ const searchEl = document.getElementById("search");
 const editorEl = document.getElementById("editor");
 const previewEl = document.getElementById("preview");
 const saveBtn = document.getElementById("saveBtn");
+const editBtn = document.getElementById("editBtn");
 const statusEl = document.getElementById("status");
+const appEl = document.getElementById("app");
+const filesBtn = document.getElementById("filesBtn");
+const currentNameEl = document.getElementById("currentName");
 const currentPathEl = document.getElementById("currentPath");
 const dirtyEl = document.getElementById("dirty");
 const vaultNameEl = document.getElementById("vaultName");
@@ -16,12 +20,21 @@ const appVersionEl = document.getElementById("appVersion");
 const themeToggleEl = document.getElementById("themeToggle");
 const contextMenuEl = document.getElementById("contextMenu");
 const contextDeleteFileEl = document.getElementById("contextDeleteFile");
+const contextRenameEl = document.getElementById("contextRename");
+const contextMoveEl = document.getElementById("contextMove");
+const contextDeleteFolderEl = document.getElementById("contextDeleteFolder");
 
 const promptDialog = document.getElementById("promptDialog");
 const promptTitle = document.getElementById("promptTitle");
 const promptLabel = document.getElementById("promptLabel");
 const promptInput = document.getElementById("promptInput");
 const promptHelp = document.getElementById("promptHelp");
+
+const moveDialog = document.getElementById("moveDialog");
+const moveTitle = document.getElementById("moveTitle");
+const moveBreadcrumb = document.getElementById("moveBreadcrumb");
+const moveInput = document.getElementById("moveInput");
+const moveList = document.getElementById("moveList");
 
 const vaultDialog = document.getElementById("vaultDialog");
 const vaultChooseBtn = document.getElementById("vaultChooseBtn");
@@ -51,8 +64,6 @@ const state = {
   dirty: false,
   filter: "",
   autosaveTimer: null,
-  autosaveInFlight: false,
-  autosaveQueued: false,
   draggingPath: null,
   fileIndex: null,
   fileIndexPromise: null
@@ -219,6 +230,7 @@ const demoVaultStore = (() => {
   const SEP = "/";
   const WELCOME_PATH = "Welcome.md";
   const WELCOME_UPGRADE_MARKER = "# Browsidian — Demo Vault";
+  const DIAGRAMS_PATH = "Diagrams.md";
 
   function defaultWelcomeMd() {
     return `# Browsidian — Demo Vault
@@ -231,12 +243,18 @@ Welcome! This is a **safe, in-browser demo vault** that lets you try the UI with
 - **Familiar**: Obsidian-style wikilinks like \`[[My note]]\`
 - **Comfortable**: Markdown editor + preview + auto-save
 - **Private**: in Demo mode, everything stays in your browser (stored in \`localStorage\`)
+- **Visual**: Mermaid diagrams and charts, right in your notes. See [[Diagrams]] for more
+
+\`\`\`mermaid
+flowchart LR
+  Write[Write Markdown] --> Preview[Read the preview] --> Link[Link your notes]
+\`\`\`
 
 ## Quick start (2 minutes)
 
 1. Click **New file**
 2. Type \`My first note\` (we’ll create \`My first note.md\`)
-3. Write some Markdown, then click outside the editor to preview
+3. Write some Markdown, then click **Done** to preview
 4. Create a link: \`[[My first note]]\` or \`[[Another note]]\` and click it in preview
 
 ## Tips & shortcuts
@@ -259,6 +277,54 @@ To work with your actual vault:
 ---
 
 Have fun exploring Browsidian.`;
+  }
+
+  function defaultDiagramsMd() {
+    return `# Diagrams
+
+Put [Mermaid](https://mermaid.js.org) code in a \`mermaid\` code block and the preview draws it. Click **Edit** to see how each one is written, or **Copy source** to reuse it.
+
+## Line chart
+
+\`\`\`mermaid
+xychart-beta
+  title "Notes written per month"
+  x-axis [Jan, Feb, Mar, Apr, May, Jun, Jul, Aug]
+  y-axis "Notes" 0 --> 60
+  line [8, 14, 12, 23, 31, 28, 42, 51]
+\`\`\`
+
+## Flowchart
+
+\`\`\`mermaid
+flowchart TD
+  Idea[New idea] --> Big{Big enough for a project?}
+  Big -->|yes| Project[Create a folder]
+  Big -->|no| Note[Write one note]
+  Project --> Link[Link it from Welcome]
+  Note --> Link
+\`\`\`
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  You->>Editor: Type some Markdown
+  Editor->>Vault: Auto-save
+  Vault-->>Editor: Saved
+  Editor-->>You: Show the preview
+\`\`\`
+
+## Pie chart
+
+\`\`\`mermaid
+pie title Where the notes go
+  "Projects" : 45
+  "Daily" : 30
+  "Reference" : 25
+\`\`\`
+
+Back to [[Welcome]].`;
   }
 
   function normalize(rel) {
@@ -318,10 +384,20 @@ Have fun exploring Browsidian.`;
       }
       if (!existing.dirs || typeof existing.dirs !== "object") existing.dirs = { "": true };
       if (!existing.dirs[""]) existing.dirs[""] = true;
+      // Demo vaults made before this note existed get it once, so deleting it sticks.
+      if (!existing.diagramsSeeded) {
+        existing.files[DIAGRAMS_PATH] ??= defaultDiagramsMd();
+        existing.diagramsSeeded = true;
+        save(existing);
+      }
       return existing;
     }
 
-    const seeded = { files: { [WELCOME_PATH]: defaultWelcomeMd() }, dirs: { "": true } };
+    const seeded = {
+      files: { [WELCOME_PATH]: defaultWelcomeMd(), [DIAGRAMS_PATH]: defaultDiagramsMd() },
+      dirs: { "": true },
+      diagramsSeeded: true
+    };
     save(seeded);
     return seeded;
   }
@@ -392,6 +468,17 @@ Have fun exploring Browsidian.`;
     save(data);
   }
 
+  function deleteDir(dirRel) {
+    const data = ensureSeed();
+    const p = normalize(dirRel);
+    if (!p) throw new Error("Refusing to delete the vault root");
+    if (!data.dirs[p]) throw new Error("Folder not found");
+    const prefix = `${p}/`;
+    for (const f of Object.keys(data.files)) if (f.startsWith(prefix)) delete data.files[f];
+    for (const d of Object.keys(data.dirs)) if (d === p || d.startsWith(prefix)) delete data.dirs[d];
+    save(data);
+  }
+
   function moveFile(fromRel, toRel) {
     const data = ensureSeed();
     const from = normalize(fromRel);
@@ -405,13 +492,26 @@ Have fun exploring Browsidian.`;
     save(data);
   }
 
+  function moveDir(fromRel, toRel) {
+    const data = ensureSeed();
+    const from = normalize(fromRel);
+    const to = normalize(toRel);
+    if (!from || !to) throw new Error("Invalid path");
+    if (!data.dirs[from]) throw new Error("Folder not found");
+    if (to in data.files || data.dirs[to]) throw new Error("Destination already exists");
+    const remap = (p) => (p === from || p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    data.files = Object.fromEntries(Object.entries(data.files).map(([p, v]) => [remap(p), v]));
+    data.dirs = Object.fromEntries(Object.entries(data.dirs).map(([p, v]) => [remap(p), v]));
+    save(data);
+  }
+
   function clear() {
     try {
       localStorage.removeItem(KEY);
     } catch {}
   }
 
-  return { listDir, readFile, writeFile, mkdir, deleteFile, moveFile, clear };
+  return { listDir, readFile, writeFile, mkdir, deleteFile, deleteDir, moveFile, moveDir, clear };
 })();
 
 async function tryGetPackageJsonVersion() {
@@ -554,6 +654,10 @@ function safeHref(href) {
   return raw;
 }
 
+function isImagePath(pathStr) {
+  return /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico)$/i.test(pathStr || "");
+}
+
 function stripMdExtension(pathStr) {
   const s = (pathStr || "").toString();
   return s.toLowerCase().endsWith(".md") ? s.slice(0, -3) : s;
@@ -579,7 +683,7 @@ async function ensureFileIndex() {
         }
         if (entry.type !== "file") continue;
         const lower = entry.name.toLowerCase();
-        if (!lower.endsWith(".md")) continue;
+        if (!lower.endsWith(".md") && !isImagePath(lower)) continue;
         const key = stripMdExtension(entry.name).toLowerCase();
         const existing = index.get(key);
         if (existing) existing.push(entry.path);
@@ -637,8 +741,7 @@ function renderMarkdownBasic(md) {
   const lines = (md ?? "").toString().replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   let i = 0;
   let html = "";
-  let inCode = false;
-  let codeFence = "";
+  let fence = null; // open code block: { marker, indent, lang, lines, inList }
   let listType = null; // "ul" | "ol"
   let inBlockquote = false;
 
@@ -649,6 +752,31 @@ function renderMarkdownBasic(md) {
   const closeBlockquote = () => {
     if (inBlockquote) html += "</blockquote>";
     inBlockquote = false;
+  };
+
+  const closeFence = () => {
+    const code = fence.lines.join("\n");
+    let block = `<pre><code>${escapeHtml(code)}</code></pre>`;
+    // Diagrams start as their source and are drawn by renderDiagrams().
+    if (fence.lang === "mermaid") block = `<div class="diagram" data-mermaid="${encodeURIComponent(code)}">${block}</div>`;
+    // An indented block belongs to the list item above it.
+    if (fence.inList) html = `${html.slice(0, -"</li>".length)}${block}</li>`;
+    else html += block;
+    fence = null;
+  };
+
+  const imageHtml = (src, label) => {
+    // Obsidian puts the size in the label: "300", "300x200" or "Caption|300".
+    const parts = (label || "").split("|");
+    const size = parts[parts.length - 1].trim().match(/^(\d+)(?:x(\d+))?$/);
+    if (size) parts.pop();
+    const attrs = [`alt="${escapeHtml(parts.join("|").trim())}"`];
+    if (size) attrs.push(`width="${size[1]}"`);
+    if (size?.[2]) attrs.push(`height="${size[2]}"`);
+    // Files in the vault are loaded by renderVaultImages().
+    const external = /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src);
+    attrs.push(external ? `src="${escapeHtml(src)}" loading="lazy"` : `data-vault-image="${escapeHtml(src)}"`);
+    return `<img ${attrs.join(" ")} />`;
   };
 
   const inline = (text) => {
@@ -663,6 +791,22 @@ function renderMarkdownBasic(md) {
 
     // Inline code first to avoid parsing tags/links inside it.
     s = s.replaceAll(/`([^`]+)`/g, (_m, code) => tokenFor(`<code>${escapeHtml(code)}</code>`));
+
+    // Images: ![[image.png]], ![[image.png|300]] and ![alt](image.png)
+    s = s.replaceAll(/!\[\[([^\]]+)\]\]/g, (match, inner) => {
+      const [target, ...rest] = inner.split("|");
+      const src = target.split("#")[0].trim();
+      return isImagePath(src) ? tokenFor(imageHtml(src, rest.join("|"))) : match;
+    });
+    s = s.replaceAll(/!\[([^\]]*)\]\(\s*(<[^>]+>|[^)]+?)(?:\s+"[^"]*")?\s*\)/g, (_m, alt, href) => {
+      const src = safeHref(href.replace(/^<(.*)>$/, "$1"));
+      if (!src) return "";
+      let decoded = src;
+      try {
+        decoded = decodeURIComponent(src);
+      } catch {}
+      return tokenFor(imageHtml(/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src) ? src : decoded, alt));
+    });
 
     s = s.replaceAll(/\[\[([^\]]+)\]\]/g, (_m, inner) => {
       const [left, ...rest] = (inner || "").split("|");
@@ -686,13 +830,6 @@ function renderMarkdownBasic(md) {
     s = escapeHtml(s);
     s = s.replaceAll(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replaceAll(/\*([^*]+)\*/g, "<em>$1</em>");
-    s = s.replaceAll(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, href) => {
-      const safe = safeHref(href);
-      if (!safe) return "";
-      const srcEsc = escapeHtml(safe);
-      const altEsc = escapeHtml((alt || "").toString());
-      return `<img src="${srcEsc}" alt="${altEsc}" loading="lazy" />`;
-    });
     s = s.replaceAll(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, href) => {
       const safe = safeHref(href);
       const labelEsc = label;
@@ -702,7 +839,7 @@ function renderMarkdownBasic(md) {
       return `<a href="${hrefEsc}"${rel}>${labelEsc}</a>`;
     });
 
-    for (const t of tokens) s = s.replaceAll(t.id, t.html);
+    for (const t of tokens) s = s.replaceAll(t.id, () => t.html);
     return s;
   };
 
@@ -735,25 +872,27 @@ function renderMarkdownBasic(md) {
     const line = raw;
     i += 1;
 
-    const fenceMatch = line.match(/^```(.*)$/);
-    if (fenceMatch) {
-      flushParagraph(paragraph);
-      closeList();
-      closeBlockquote();
-      if (!inCode) {
-        inCode = true;
-        codeFence = fenceMatch[1] || "";
-        html += `<pre><code>`;
-      } else {
-        inCode = false;
-        codeFence = "";
-        html += `</code></pre>`;
-      }
+    if (fence) {
+      const close = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (close && close[1].startsWith(fence.marker)) closeFence();
+      else fence.lines.push(line.replace(fence.indent, ""));
       continue;
     }
 
-    if (inCode) {
-      html += `${escapeHtml(line)}\n`;
+    const fenceMatch = line.match(/^(\s*)(`{3,}|~{3,})\s*([^`]*)$/);
+    if (fenceMatch) {
+      const [, indent, marker, info] = fenceMatch;
+      flushParagraph(paragraph);
+      closeBlockquote();
+      const inList = Boolean(listType && indent && html.endsWith("</li>"));
+      if (!inList) closeList();
+      fence = {
+        marker,
+        indent: new RegExp(`^\\s{0,${indent.length}}`),
+        lang: info.trim().split(/\s+/)[0].toLowerCase(),
+        lines: [],
+        inList
+      };
       continue;
     }
 
@@ -850,32 +989,274 @@ function renderMarkdownBasic(md) {
     paragraph.push(line.trim());
   }
 
+  if (fence) closeFence();
   flushParagraph(paragraph);
   closeList();
   closeBlockquote();
-  if (inCode) html += `</code></pre>`;
-  if (!html) return `<div class="muted">Empty document. Click to edit…</div>`;
+  if (!html) return `<div class="muted">Empty document. Click Edit to start writing.</div>`;
   return html;
+}
+
+let imageRun = 0;
+let imageUrls = [];
+
+async function readImage(rel) {
+  if (state.mode === "browser") return await (await getFileHandleByPath(rel, { create: false })).getFile();
+  if (state.mode !== "server") throw new Error("Images are not supported in this mode");
+  const res = await fetch(`/api/image?path=${encodeURIComponent(rel)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.blob();
+}
+
+// "../img/a.png" seen from "Notes/Sub" -> "Notes/img/a.png"; null when it leaves the vault.
+function resolveVaultPath(baseDir, target) {
+  const out = splitPath(baseDir);
+  for (const part of splitPath(target)) {
+    if (part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (!out.length) return null;
+    else out.pop();
+  }
+  return out.join("/");
+}
+
+// Looks next to the note, then from the vault root, then (like Obsidian) by name anywhere.
+async function findImage(noteDir, target) {
+  const candidates = [target.startsWith("/") ? null : resolveVaultPath(noteDir, target), resolveVaultPath("", target)];
+  for (const path of new Set(candidates.filter((p) => isImagePath(p)))) {
+    try {
+      return await readImage(path);
+    } catch {}
+  }
+  const matches = (await ensureFileIndex()).get(basenameOf(target).toLowerCase()) || [];
+  const match = matches.find((p) => isImagePath(p));
+  return match ? await readImage(match) : null;
+}
+
+async function renderVaultImages() {
+  const run = ++imageRun;
+  imageUrls.forEach((url) => URL.revokeObjectURL(url));
+  imageUrls = [];
+  const noteDir = parentDirOf(state.activeFile || "");
+  await Promise.all(
+    [...previewEl.querySelectorAll("img[data-vault-image]")].map(async (img) => {
+      const target = img.dataset.vaultImage;
+      const blob = await findImage(noteDir, target).catch(() => null);
+      if (run !== imageRun) return;
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        imageUrls.push(url);
+        img.src = url;
+      } else if (target.startsWith("/")) {
+        img.src = target; // Not in the vault: an asset of the app itself, or a missing file.
+      } else {
+        const missing = document.createElement("span");
+        missing.className = "muted";
+        missing.textContent = `Image not found: ${target}`;
+        img.replaceWith(missing);
+      }
+    })
+  );
+}
+
+const MERMAID_SRC = "/vendor/mermaid-13.0.0.min.js";
+let mermaidPromise = null;
+let diagramRun = 0;
+let diagramSeq = 0;
+
+// Mermaid is large, so it is only loaded once a note contains a diagram.
+function loadMermaid() {
+  mermaidPromise ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = MERMAID_SRC;
+    script.onload = () => resolve(window.mermaid);
+    script.onerror = () => {
+      script.remove();
+      mermaidPromise = null;
+      reject(new Error("Could not load the diagram library"));
+    };
+    document.head.appendChild(script);
+  });
+  return mermaidPromise;
+}
+
+function mermaidConfig() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name) => css.getPropertyValue(name).trim();
+  const [panel, panel2, text, muted, accent, accent2] = ["--panel", "--panel-2", "--text", "--muted", "--accent", "--accent-2"].map(token);
+  return {
+    startOnLoad: false,
+    securityLevel: "strict",
+    suppressErrorRendering: true,
+    theme: "base",
+    themeVariables: {
+      darkMode: document.documentElement.dataset.theme !== "light",
+      fontFamily: token("--sans"),
+      background: panel,
+      primaryColor: panel2,
+      primaryTextColor: text,
+      primaryBorderColor: accent,
+      textColor: text,
+      lineColor: muted,
+      edgeLabelBackground: panel,
+      pie1: accent,
+      pie2: accent2,
+      pie3: token("--danger"),
+      pie4: muted,
+      pieOpacity: "1",
+      pieSectionTextColor: panel,
+      pieStrokeColor: panel,
+      pieOuterStrokeColor: panel,
+      xyChart: { backgroundColor: panel, plotColorPalette: [accent, accent2, token("--danger"), muted].join(",") }
+    }
+  };
+}
+
+function fitDiagram(svg) {
+  const width = svg.viewBox?.baseVal?.width;
+  if (!width) return;
+  // Shrink to fit, but only down to 60%: past that, scroll instead of becoming unreadable.
+  svg.style.width = "100%";
+  svg.style.maxWidth = `${width}px`;
+  svg.style.minWidth = `${Math.round(width * 0.6)}px`;
+}
+
+async function renderDiagrams() {
+  const run = ++diagramRun;
+  const blocks = [...previewEl.querySelectorAll("[data-mermaid]")];
+  if (!blocks.length) return;
+
+  const showError = (block, source, message) => {
+    const error = document.createElement("div");
+    error.className = "diagram-error";
+    error.textContent = `Diagram error: ${message}`;
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = source;
+    pre.appendChild(code);
+    block.replaceChildren(error, pre);
+  };
+
+  let mermaid = null;
+  let loadError = null;
+  try {
+    mermaid = await loadMermaid();
+  } catch (err) {
+    loadError = err;
+  }
+  if (run !== diagramRun) return;
+  mermaid?.initialize(mermaidConfig());
+
+  for (const block of blocks) {
+    const source = decodeURIComponent(block.dataset.mermaid);
+    try {
+      if (loadError) throw loadError;
+      const { svg } = await mermaid.render(`diagram-${++diagramSeq}`, source);
+      // Another note, or the other theme, is being shown by now.
+      if (run !== diagramRun) return;
+      const canvas = document.createElement("div");
+      canvas.className = "diagram-canvas";
+      canvas.innerHTML = svg;
+      canvas.querySelectorAll("svg").forEach(fitDiagram);
+      canvas.querySelectorAll("a").forEach((a) => {
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noreferrer noopener");
+      });
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "btn diagram-copy";
+      copy.textContent = "Copy source";
+      block.replaceChildren(canvas, copy);
+    } catch (err) {
+      if (run !== diagramRun) return;
+      showError(block, source, err?.message || String(err));
+    }
+  }
+}
+
+function canEditActiveFile() {
+  return Boolean(state.activeFile) && state.activeFile.toLowerCase().endsWith(".md");
+}
+
+function isEditing() {
+  return !editorEl.hidden;
+}
+
+function updateEditBtn() {
+  const editing = isEditing();
+  editBtn.disabled = !canEditActiveFile();
+  editBtn.title = editing ? "Done (Ctrl+E or Esc)" : "Edit (Ctrl+E)";
+  editBtn.setAttribute("aria-pressed", String(editing));
+  editBtn.querySelector(".btn-label").textContent = editing ? "Done" : "Edit";
+  editBtn.querySelector("use").setAttribute("href", editing ? "#i-check" : "#i-edit");
 }
 
 function showPreview() {
   editorEl.hidden = true;
   previewEl.hidden = false;
   const content = state.activeFile ? editorEl.value : "";
-  const isMd = state.activeFile ? state.activeFile.toLowerCase().endsWith(".md") : false;
   previewEl.innerHTML = state.activeFile
-    ? isMd
+    ? canEditActiveFile()
       ? renderMarkdownBasic(content)
       : `<div class="muted">File not supported</div>`
     : `<div class="muted">Select a file on the left…</div>`;
+  updateEditBtn();
+  void renderVaultImages();
+  void renderDiagrams();
 }
 
 function showEditor({ focus } = { focus: true }) {
-  if (!state.activeFile) return;
-  if (!state.activeFile.toLowerCase().endsWith(".md")) return;
+  if (!canEditActiveFile()) return;
   previewEl.hidden = true;
   editorEl.hidden = false;
-  if (focus) editorEl.focus();
+  updateEditBtn();
+  if (focus) editorEl.focus({ preventScroll: true });
+}
+
+// Long notes: keep roughly the same place on screen when switching views.
+function switchKeepingScroll(from, to, show) {
+  const range = from.scrollHeight - from.clientHeight;
+  const ratio = range > 0 ? from.scrollTop / range : 0;
+  show();
+  to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
+}
+
+// Narrow screens show one pane at a time: the file list or the note (see styles.css).
+const narrowScreen = window.matchMedia("(max-width: 900px)");
+const paneScroll = new Map();
+
+function showPane(pane) {
+  if (appEl.dataset.pane === pane) return;
+  const scrollers = [treeEl, previewEl, editorEl];
+  // A hidden element forgets its scroll position.
+  for (const el of scrollers) if (el.offsetParent) paneScroll.set(el, el.scrollTop);
+  appEl.dataset.pane = pane;
+  for (const el of scrollers) if (el.offsetParent) el.scrollTop = paneScroll.get(el) || 0;
+}
+
+filesBtn.addEventListener("click", () => showPane("files"));
+
+// iOS keeps the page at full height under the on-screen keyboard, which would push
+// the top bar (and Done) out of view.
+function fitToVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale > 1.01) return;
+  document.documentElement.style.setProperty("--app-height", `${Math.round(vv.height)}px`);
+  if (narrowScreen.matches && vv.offsetTop > 0) window.scrollTo(0, 0);
+}
+
+window.visualViewport?.addEventListener("resize", fitToVisualViewport);
+window.visualViewport?.addEventListener("scroll", fitToVisualViewport);
+
+function startEditing() {
+  if (!canEditActiveFile() || isEditing()) return;
+  switchKeepingScroll(previewEl, editorEl, () => showEditor({ focus: true }));
+}
+
+async function stopEditing() {
+  if (!isEditing()) return;
+  switchKeepingScroll(editorEl, previewEl, showPreview);
+  await saveCurrent();
 }
 
 function showVaultModal() {
@@ -989,10 +1370,14 @@ function hideContextMenu() {
   contextMenuEl.dataset.path = "";
 }
 
-function showContextMenu({ x, y, path }) {
+function showContextMenu({ x, y, path, type }) {
   if (!contextMenuEl) return;
   contextMenuEl.hidden = false;
   contextMenuEl.dataset.path = path || "";
+  contextMenuEl.dataset.type = type || "";
+  for (const item of contextMenuEl.querySelectorAll(".context-item")) {
+    item.hidden = !item.dataset.for.split(" ").includes(type);
+  }
 
   const padding = 8;
   const vw = window.innerWidth;
@@ -1014,6 +1399,7 @@ function applyTheme(theme) {
   try {
     localStorage.setItem("theme", t);
   } catch {}
+  void renderDiagrams();
 }
 
 function setMode(nextMode) {
@@ -1046,9 +1432,67 @@ function setDirty(isDirty) {
   saveBtn.disabled = !state.activeFile || !isDirty;
 }
 
-function setActivePath(path) {
+function setActivePath(path, { replace = false } = {}) {
+  currentNameEl.textContent = stripMdExtension(basenameOf(path));
   currentPathEl.textContent = path || "—";
+  syncUrlToNote(path, { replace });
 }
+
+const NOTE_PARAM = "note";
+
+function getUrlNote() {
+  const raw = new URL(window.location.href).searchParams.get(NOTE_PARAM) || "";
+  return raw.replaceAll("\\", "/").replaceAll(/^\/+/g, "").replaceAll(/\/+$/g, "");
+}
+
+function noteUrl(path) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(NOTE_PARAM);
+  const params = [];
+  for (const [k, v] of url.searchParams) params.push(v ? `${encodeURIComponent(k)}=${encodeURIComponent(v)}` : encodeURIComponent(k));
+  // Keep "/" readable in the address bar so the link looks like the vault path.
+  if (path) params.push(`${NOTE_PARAM}=${encodeURIComponent(path).replaceAll("%2F", "/")}`);
+  return `${url.pathname}${params.length ? `?${params.join("&")}` : ""}${url.hash}`;
+}
+
+function syncUrlToNote(path, { replace = false } = {}) {
+  if (!state.urlSyncReady) return;
+  const next = path || "";
+  if (getUrlNote() === next) return;
+  try {
+    if (replace) window.history.replaceState(null, "", noteUrl(next));
+    else window.history.pushState(null, "", noteUrl(next));
+  } catch {}
+}
+
+async function openNoteFromUrl() {
+  const target = getUrlNote();
+  if (target === (state.activeFile || "")) return;
+  if (!target) {
+    if (!(await leaveCurrentNote())) {
+      syncUrlToNote(state.activeFile, { replace: true });
+      return;
+    }
+    clearActiveFile();
+    renderTree();
+    return;
+  }
+  try {
+    const parts = target.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join("/");
+      await ensureDirLoaded(dir);
+      state.expandedDirs.add(dir);
+    }
+    await openFile(target);
+  } catch {
+    setStatus(`Note not found: ${target}`);
+  }
+  // Opening was refused or failed: point the URL back at what is actually shown.
+  if ((state.activeFile || "") !== target) syncUrlToNote(state.activeFile || "", { replace: true });
+}
+
+window.addEventListener("popstate", () => void openNoteFromUrl());
 
 async function apiGet(url) {
   const res = await fetch(url, { headers: { "Accept": "application/json" } });
@@ -1256,6 +1700,27 @@ async function deleteFilePath(fileRel) {
   await apiSend("POST", "/api/delete", { path: fileRel });
 }
 
+async function deleteDirPath(dirRel) {
+  const d = normalizeDir(dirRel);
+  if (!d) throw new Error("Refusing to delete the vault root");
+  if (state.mode === "demo") {
+    demoVaultStore.deleteDir(d);
+    return;
+  }
+  if (state.mode === "dropbox") {
+    await dropboxApiJson("delete", { path: dropboxPathFor(d) });
+    return;
+  }
+  if (state.mode === "browser") {
+    const parts = splitPath(d);
+    const name = parts.pop();
+    const dir = await getDirHandleByPath(parts.join("/"), { create: false });
+    await dir.removeEntry(name, { recursive: true });
+    return;
+  }
+  await apiSend("POST", "/api/rmdir", { path: d });
+}
+
 async function moveFilePath(fromRel, toRel) {
   if (fromRel === toRel) return;
   if (state.mode === "demo") {
@@ -1271,12 +1736,53 @@ async function moveFilePath(fromRel, toRel) {
   if (state.mode === "browser") {
     const exists = await pathExistsBrowser(toRel);
     if (exists) throw new Error("Destination already exists");
-    const content = await readFileBrowser(fromRel);
-    await writeFileBrowser(toRel, content);
+    await copyFileBrowser(fromRel, toRel);
     await deleteFileBrowser(fromRel);
     return;
   }
   await apiSend("POST", "/api/move", { from: fromRel, to: toRel });
+}
+
+// Copies bytes, not text, so images and other attachments survive a move.
+async function copyFileBrowser(fromRel, toRel) {
+  const source = await (await getFileHandleByPath(fromRel, { create: false })).getFile();
+  const target = await getFileHandleByPath(toRel, { create: true });
+  const writable = await target.createWritable();
+  await writable.write(source);
+  await writable.close();
+}
+
+async function copyDirBrowser(fromRel, toRel) {
+  const source = await getDirHandleByPath(fromRel, { create: false });
+  await getDirHandleByPath(toRel, { create: true });
+  for await (const [name, handle] of source.entries()) {
+    if (handle.kind === "directory") await copyDirBrowser(joinPath(fromRel, name), joinPath(toRel, name));
+    else await copyFileBrowser(joinPath(fromRel, name), joinPath(toRel, name));
+  }
+}
+
+async function moveDirPath(fromRel, toRel) {
+  const from = normalizeDir(fromRel);
+  const to = normalizeDir(toRel);
+  if (from === to) return;
+  if (!from) throw new Error("Refusing to move the vault root");
+  if (to.startsWith(`${from}/`)) throw new Error("Can't move a folder into itself");
+  if (state.mode === "demo") {
+    demoVaultStore.moveDir(from, to);
+    return;
+  }
+  if (state.mode === "dropbox") {
+    await dropboxApiJson("move", { fromPath: dropboxPathFor(from), toPath: dropboxPathFor(to) });
+    return;
+  }
+  if (state.mode === "browser") {
+    if (await pathExistsBrowser(to)) throw new Error("Destination already exists");
+    // The original is only removed once everything has been copied.
+    await copyDirBrowser(from, to);
+    await deleteDirPath(from);
+    return;
+  }
+  await apiSend("POST", "/api/movedir", { from, to });
 }
 
 function iconFor(entry) {
@@ -1302,6 +1808,16 @@ function passesFilter(entry) {
   return entry.path.toLowerCase().includes(q);
 }
 
+// Touch screens have no right-click, so each row gets a button for its menu.
+function createRowMenuBtn(entry) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "row-menu";
+  btn.setAttribute("aria-label", `Actions for ${entry.name}`);
+  btn.innerHTML = `<svg class="icon-svg" aria-hidden="true"><use href="#i-more"></use></svg>`;
+  return btn;
+}
+
 function renderTree() {
   treeEl.innerHTML = "";
   const rootChildren = state.childrenByDir.get("") || [];
@@ -1325,7 +1841,8 @@ function renderTree() {
       row.setAttribute("role", "treeitem");
       row.dataset.path = entry.path;
       row.dataset.type = entry.type;
-      if (entry.type === "file") {
+      // On touch screens a long press must not start a drag.
+      if (entry.type === "file" && !window.matchMedia("(pointer: coarse)").matches) {
         row.draggable = true;
         row.setAttribute("draggable", "true");
       }
@@ -1349,6 +1866,7 @@ function renderTree() {
 
       row.appendChild(icon);
       row.appendChild(name);
+      row.appendChild(createRowMenuBtn(entry));
       container.appendChild(row);
 
       if (entry.type === "dir") {
@@ -1393,32 +1911,71 @@ async function toggleDir(dir) {
 
 async function openFile(filePath) {
   if (!filePath) return;
-  if (state.dirty) {
-    const ok = confirm("You have unsaved changes. Continue without saving?");
-    if (!ok) return;
-  }
-  clearAutosaveTimer();
+  if (!(await leaveCurrentNote())) return;
   setStatus(`Opening: ${filePath}`);
-  const content = await readFile(filePath);
+  let content = await readFile(filePath);
+  // The current note stays editable while the next one loads.
+  if (state.dirty) {
+    if (!(await leaveCurrentNote())) return;
+    if (state.activeFile === filePath) content = editorEl.value;
+  }
   state.activeFile = filePath;
   state.selectedDir = parentDirOf(filePath);
   state.activeFileContent = content;
   editorEl.value = content;
+  editorEl.setSelectionRange(0, 0);
+  editorEl.scrollTop = 0;
   setActivePath(filePath);
   setDirty(false);
+  showPane("note");
   showPreview();
+  previewEl.scrollTop = 0;
   setStatus("Ready.");
   renderTree();
 }
 
+// Vault writes run one at a time, so a save can't overlap another save, or
+// recreate a file that is being moved or deleted.
+let vaultQueue = Promise.resolve();
+
+function runExclusive(fn) {
+  const run = vaultQueue.then(fn);
+  vaultQueue = run.catch(() => {});
+  return run;
+}
+
+// Only call from inside runExclusive().
+async function writeActiveFile() {
+  const path = state.activeFile;
+  if (!path || !state.dirty) return;
+  const content = editorEl.value;
+  await writeFile(path, content);
+  if (state.activeFile !== path) return;
+  // Text typed while the write was in flight is still unsaved.
+  state.activeFileContent = content;
+  setDirty(editorEl.value !== content);
+  if (state.dirty) scheduleAutosave();
+}
+
 async function saveCurrent() {
   if (!state.activeFile) return;
+  clearAutosaveTimer();
   setStatus("Saving…");
-  await writeFile(state.activeFile, editorEl.value);
-  state.activeFileContent = editorEl.value;
-  setDirty(false);
+  await runExclusive(writeActiveFile);
   setStatus("Saved.");
-  showPreview();
+}
+
+// Saves pending edits before another note (or none) is shown.
+async function leaveCurrentNote() {
+  try {
+    while (state.dirty) await saveCurrent();
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+    if (!confirm("Your changes could not be saved. Continue without saving?")) return false;
+    setDirty(false);
+  }
+  clearAutosaveTimer();
+  return true;
 }
 
 function clearAutosaveTimer() {
@@ -1437,28 +1994,13 @@ function scheduleAutosave() {
 }
 
 async function autosaveNow() {
-  if (!state.activeFile) return;
-  if (!state.dirty) return;
-  if (state.autosaveInFlight) {
-    state.autosaveQueued = true;
-    return;
-  }
-  state.autosaveInFlight = true;
+  if (!state.activeFile || !state.dirty) return;
   try {
     setStatus("Auto-saving…");
-    await writeFile(state.activeFile, editorEl.value);
-    state.activeFileContent = editorEl.value;
-    setDirty(false);
+    await runExclusive(writeActiveFile);
     setStatus("Auto-saved.");
-    if (document.activeElement !== editorEl) showPreview();
   } catch (err) {
     setStatus(`Auto-save error: ${err.message}`);
-  } finally {
-    state.autosaveInFlight = false;
-    if (state.autosaveQueued) {
-      state.autosaveQueued = false;
-      scheduleAutosave();
-    }
   }
 }
 
@@ -1468,6 +2010,7 @@ function showPrompt({ title, label, help, placeholder, value }) {
   promptHelp.textContent = help || "";
   promptInput.value = value || "";
   promptInput.placeholder = placeholder || "";
+  promptDialog.returnValue = ""; // Esc keeps the previous value otherwise
   promptDialog.showModal();
   promptInput.focus();
   const len = promptInput.value.length;
@@ -1820,14 +2363,12 @@ function clearActiveFile() {
   editorEl.value = "";
   setActivePath("");
   setDirty(false);
+  showPane("files");
   showPreview();
 }
 
 async function selectFolder(dirRel) {
-  if (state.dirty) {
-    const ok = confirm("You have unsaved changes. Continue without saving?");
-    if (!ok) return;
-  }
+  if (!(await leaveCurrentNote())) return;
   if (state.activeFile) clearActiveFile();
   setSelectedDir(dirRel);
   setStatus("Ready.");
@@ -1888,6 +2429,7 @@ async function createFile() {
   setStatus("File created.");
   renderTree();
   await openFile(finalPath);
+  if (state.activeFile === finalPath) startEditing();
 }
 
 treeEl.addEventListener("click", async (e) => {
@@ -1895,10 +2437,21 @@ treeEl.addEventListener("click", async (e) => {
   if (!row) return;
   const type = row.dataset.type;
   const p = row.dataset.path;
+  const menuBtn = e.target.closest(".row-menu");
+  if (menuBtn) {
+    e.stopPropagation(); // A click anywhere else closes the menu.
+    const rect = menuBtn.getBoundingClientRect();
+    showContextMenu({ x: rect.right, y: rect.bottom, path: p, type });
+    return;
+  }
   const clickedIcon = Boolean(e.target.closest(".icon"));
   try {
     if (type === "dir") {
-      if (clickedIcon) await toggleDir(p);
+      if (narrowScreen.matches) {
+        // The whole row opens the folder, and the open note stays open.
+        state.selectedDir = normalizeDir(p);
+        await toggleDir(p);
+      } else if (clickedIcon) await toggleDir(p);
       else await selectFolder(p);
       return;
     }
@@ -1907,6 +2460,130 @@ treeEl.addEventListener("click", async (e) => {
     setStatus(`Error: ${err.message}`);
   }
 });
+
+// Reloads every open folder, dropping the ones that no longer exist.
+async function reloadTree() {
+  state.childrenByDir = new Map();
+  await ensureDirLoaded("");
+  await Promise.all(
+    [...state.expandedDirs].map((dir) => ensureDirLoaded(dir).catch(() => state.expandedDirs.delete(dir)))
+  );
+}
+
+// Moves or renames a file or folder, and keeps the open note and tree in step.
+async function moveEntry(from, to, type) {
+  await runExclusive(async () => {
+    await writeActiveFile();
+    if (type === "dir") await moveDirPath(from, to);
+    else await moveFilePath(from, to);
+
+    const remap = (p) => (p === from || p?.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    state.expandedDirs = new Set([...state.expandedDirs].map(remap));
+    state.selectedDir = remap(state.selectedDir);
+    const active = remap(state.activeFile);
+    if (active !== state.activeFile) {
+      state.activeFile = active;
+      setActivePath(active, { replace: true });
+    }
+  });
+  invalidateFileIndex();
+  const parts = splitPath(parentDirOf(to));
+  for (let i = 1; i <= parts.length; i++) state.expandedDirs.add(parts.slice(0, i).join("/"));
+  await reloadTree();
+  renderTree();
+}
+
+// Resolves to a folder path ("" is the vault root), or null when cancelled.
+function showFolderPicker({ title, initialDir, excludeDir }) {
+  let loadId = 0;
+
+  const navigate = async (dir) => {
+    const id = ++loadId;
+    moveInput.value = dir;
+    const parts = splitPath(dir);
+    moveBreadcrumb.replaceChildren(
+      ...["Vault", ...parts].map((label, i) => {
+        const crumb = document.createElement("button");
+        crumb.type = "button";
+        crumb.className = "dbx-crumb";
+        crumb.textContent = label;
+        crumb.addEventListener("click", () => void navigate(parts.slice(0, i).join("/")));
+        return crumb;
+      })
+    );
+    const message = (text) => {
+      const el = document.createElement("div");
+      el.className = "dbx-item dbx-muted";
+      el.textContent = text;
+      moveList.replaceChildren(el);
+    };
+    message("Loading…");
+    try {
+      const folders = (await listDir(dir)).filter((e) => e.type === "dir" && e.path !== excludeDir);
+      if (id !== loadId) return;
+      if (!folders.length) return message("No subfolders.");
+      moveList.replaceChildren(
+        ...folders.map((f) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "dbx-item move-item";
+          item.textContent = f.name;
+          item.addEventListener("click", () => void navigate(f.path));
+          return item;
+        })
+      );
+    } catch (err) {
+      if (id === loadId) message(`Error: ${err.message}`);
+    }
+  };
+
+  moveTitle.textContent = title;
+  moveDialog.returnValue = ""; // Esc keeps the previous value otherwise
+  moveDialog.showModal();
+  void navigate(normalizeDir(initialDir));
+  // On touch screens, focusing the field would cover the folder list with the keyboard.
+  if (window.matchMedia("(pointer: coarse)").matches) moveDialog.querySelector(".btn-primary").focus();
+  else moveInput.focus();
+
+  return new Promise((resolve) => {
+    const onKeyDown = (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      moveDialog.close("ok");
+    };
+    moveInput.addEventListener("keydown", onKeyDown);
+    moveDialog.addEventListener(
+      "close",
+      () => {
+        loadId += 1;
+        moveInput.removeEventListener("keydown", onKeyDown);
+        resolve(moveDialog.returnValue === "ok" ? splitPath(moveInput.value).join("/") : null);
+      },
+      { once: true }
+    );
+  });
+}
+
+async function promptMove(from, type) {
+  const name = basenameOf(from);
+  const dir = await showFolderPicker({
+    title: `Move ${name}`,
+    initialDir: parentDirOf(from),
+    excludeDir: type === "dir" ? from : null
+  });
+  if (dir === null) return;
+  const to = joinPath(dir, name);
+  if (to === from) {
+    setStatus("No move.");
+    return;
+  }
+  if (dir.split("/").some((p) => p === "." || p === "..")) throw new Error("Invalid folder path");
+  if (type === "dir" && `${dir}/`.startsWith(`${from}/`)) throw new Error("Can't move a folder into itself");
+  setStatus("Moving…");
+  if (dir) await mkdir(dir);
+  await moveEntry(from, to, type);
+  setStatus(`Moved to ${dir || "the vault root"}.`);
+}
 
 function clearDropTargets() {
   treeEl.querySelectorAll(".tree-item.drop-target").forEach((el) => el.classList.remove("drop-target"));
@@ -1986,23 +2663,7 @@ treeEl.addEventListener("drop", async (e) => {
     const ok = confirm(`Move\n\n${from}\n\n→ ${to}\n\nConfirm?`);
     if (!ok) return;
     setStatus("Moving…");
-    await moveFilePath(from, to);
-    invalidateFileIndex();
-    const fromParent = parentDirOf(from);
-    const toParent = parentDirOf(to);
-    state.childrenByDir.delete(fromParent);
-    state.childrenByDir.delete(toParent);
-    await ensureDirLoaded(fromParent);
-    if (toParent !== fromParent) await ensureDirLoaded(toParent);
-    state.expandedDirs.add(toParent);
-
-    if (state.activeFile === from) {
-      state.activeFile = to;
-      setActivePath(to);
-      setDirty(false);
-    }
-
-    renderTree();
+    await moveEntry(from, to, "file");
     setStatus("Moved.");
   } catch (err) {
     setStatus(`Error: ${err.message}`);
@@ -2017,13 +2678,34 @@ editorEl.addEventListener("input", () => {
   if (state.dirty) scheduleAutosave();
 });
 
-editorEl.addEventListener("blur", () => {
-  if (!state.activeFile) return;
-  if (state.dirty) scheduleAutosave();
-  showPreview();
+editorEl.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.isComposing) return;
+  e.preventDefault();
+  void toggleEditing();
 });
 
+async function toggleEditing() {
+  try {
+    if (isEditing()) await stopEditing();
+    else startEditing();
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+  }
+}
+
+editBtn.addEventListener("click", () => void toggleEditing());
+
 previewEl.addEventListener("click", async (e) => {
+  const copyBtn = e.target.closest(".diagram-copy");
+  if (copyBtn) {
+    try {
+      await navigator.clipboard.writeText(decodeURIComponent(copyBtn.closest("[data-mermaid]").dataset.mermaid));
+      setStatus("Diagram source copied.");
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+    return;
+  }
   const a = e.target.closest("a");
   if (a) {
     const wl = a.dataset.wikilink;
@@ -2035,9 +2717,7 @@ previewEl.addEventListener("click", async (e) => {
         setStatus(`Error: ${err.message}`);
       }
     }
-    return;
   }
-  showEditor({ focus: true });
 });
 
 saveBtn.addEventListener("click", async () => {
@@ -2056,6 +2736,12 @@ document.addEventListener("keydown", async (e) => {
     } catch (err) {
       setStatus(`Error: ${err.message}`);
     }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+    if (document.querySelector("dialog[open]") || !canEditActiveFile()) return;
+    e.preventDefault();
+    await toggleEditing();
   }
 });
 
@@ -2097,11 +2783,10 @@ function resetUiState() {
   state.selectedDir = null;
   state.filter = searchEl.value || "";
   editorEl.value = "";
-  previewEl.innerHTML = `<div class="muted">Select a file on the left…</div>`;
-  previewEl.hidden = false;
-  editorEl.hidden = true;
   setActivePath("");
   setDirty(false);
+  showPane("files");
+  showPreview();
 }
 
 async function selectLocalVault() {
@@ -2235,19 +2920,26 @@ async function bootstrap() {
   }
 
   const restored = await restoreLocalVaultFromStorage().catch(() => false);
-  if (restored) return;
+  if (restored) {
+    state.urlSyncReady = true;
+    await openNoteFromUrl();
+    return;
+  }
 
   if (!cfg?.vault) {
     setVaultUiEnabled(false);
     treeEl.innerHTML = "";
     setStatus("Choose a local vault, or start the server with OBSIDIAN_VAULT/--vault.");
     showVaultModal();
+    state.urlSyncReady = true;
     return;
   }
   setVaultUiEnabled(true);
   await ensureDirLoaded("");
   renderTree();
   setStatus("Ready.");
+  state.urlSyncReady = true;
+  await openNoteFromUrl();
 }
 
 try {
@@ -2377,10 +3069,91 @@ window.addEventListener("scroll", () => hideContextMenu(), true);
 treeEl.addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".tree-item");
   if (!row) return;
-  if (row.dataset.type !== "file") return;
+  if (row.dataset.type !== "file" && row.dataset.type !== "dir") return;
   e.preventDefault();
-  showContextMenu({ x: e.clientX, y: e.clientY, path: row.dataset.path });
+  showContextMenu({ x: e.clientX, y: e.clientY, path: row.dataset.path, type: row.dataset.type });
 });
+
+async function renameEntry(p, type) {
+  const isFile = type === "file";
+  const oldName = basenameOf(p);
+  const pending = showPrompt({
+    title: isFile ? "Rename file" : "Rename folder",
+    label: "New name",
+    help: "Stays in the same folder. Use Move… to put it somewhere else.",
+    placeholder: oldName,
+    value: oldName
+  });
+  // Pre-select the name without its extension, like Finder/Obsidian.
+  const dot = isFile ? oldName.lastIndexOf(".") : -1;
+  if (dot > 0) promptInput.setSelectionRange(0, dot);
+  const input = await pending;
+  if (input === null) return;
+
+  let name = input.trim();
+  if (!name || name === oldName) return;
+  if (name.includes("/") || name.includes("\\") || name === "." || name === "..") {
+    alert("A name can't contain '/'. Use Move… to put it in another folder.");
+    return;
+  }
+  if (isFile && oldName.toLowerCase().endsWith(".md") && !name.toLowerCase().endsWith(".md")) name = `${name}.md`;
+
+  setStatus("Renaming…");
+  await moveEntry(p, joinPath(parentDirOf(p), name), type);
+  setStatus(`Renamed to ${name}.`);
+}
+
+async function deleteFolder(d) {
+  const inside = (p) => p === d || p.startsWith(`${d}/`);
+  const ok = confirm(`Delete folder\n\n${d}\n\nand everything inside it? This cannot be undone.`);
+  if (!ok) return;
+
+  if (state.activeFile && inside(state.activeFile)) clearActiveFile();
+  setStatus("Deleting folder…");
+  await runExclusive(() => deleteDirPath(d));
+  invalidateFileIndex();
+
+  for (const key of [...state.childrenByDir.keys()]) if (inside(key)) state.childrenByDir.delete(key);
+  for (const key of [...state.expandedDirs]) if (inside(key)) state.expandedDirs.delete(key);
+  const parent = parentDirOf(d);
+  state.childrenByDir.delete(parent);
+  await ensureDirLoaded(parent);
+  if (state.selectedDir && inside(state.selectedDir)) state.selectedDir = parent;
+
+  renderTree();
+  setStatus("Folder deleted.");
+}
+
+for (const [item, action] of [
+  [contextRenameEl, renameEntry],
+  [contextMoveEl, promptMove]
+]) {
+  item?.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const { path: p, type } = contextMenuEl.dataset;
+    hideContextMenu();
+    if (!p) return;
+    try {
+      await action(p, type);
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+  });
+}
+
+if (contextDeleteFolderEl) {
+  contextDeleteFolderEl.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const p = contextMenuEl?.dataset?.path;
+    hideContextMenu();
+    if (!p) return;
+    try {
+      await deleteFolder(p);
+    } catch (err) {
+      setStatus(`Error: ${err.message}`);
+    }
+  });
+}
 
 if (contextDeleteFileEl) {
   contextDeleteFileEl.addEventListener("click", async (e) => {
@@ -2392,20 +3165,12 @@ if (contextDeleteFileEl) {
     if (!ok) return;
     try {
       setStatus("Deleting…");
-      await deleteFilePath(p);
+      if (state.activeFile === p) clearActiveFile();
+      await runExclusive(() => deleteFilePath(p));
       invalidateFileIndex();
       const parent = parentDirOf(p);
       state.childrenByDir.delete(parent);
       await ensureDirLoaded(parent);
-
-      if (state.activeFile === p) {
-        state.activeFile = null;
-        state.activeFileContent = "";
-        editorEl.value = "";
-        showPreview();
-        setActivePath("");
-        setDirty(false);
-      }
 
       renderTree();
       setStatus("Deleted.");
