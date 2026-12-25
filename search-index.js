@@ -155,7 +155,7 @@ function runWorker({ vault, file, ignored }) {
     linksFrom: db.prepare("SELECT target FROM links WHERE file = ?"),
     namesLike: db.prepare(`
       SELECT path FROM files WHERE type = 'file' AND path_lower LIKE '%.md' AND instr(name_lower, ?) > 0
-      ORDER BY substr(name_lower, 1, length(?)) = ? DESC, mtime DESC LIMIT 8`),
+      ORDER BY name_lower = ? DESC, substr(path, 1, length(?)) = ? DESC, instr(name_lower, ?) = 1 DESC, mtime DESC LIMIT 8`),
     linksTo: db.prepare("SELECT f.path, f.mtime, l.target FROM links l JOIN files f ON f.id = l.file WHERE l.name = ?"),
     count: db.prepare("SELECT count(*) AS n FROM files WHERE type = 'file'")
   };
@@ -447,7 +447,9 @@ function runWorker({ vault, file, ignored }) {
   // Notes to suggest while a link is being typed, with the text that links to them.
   function names(query, from) {
     const value = query.toLowerCase();
-    return sql.namesLike.all(value, value, value).flatMap(({ path: rel }) => {
+    // Notes in the same top-level folder are the likeliest.
+    const area = from.slice(0, from.indexOf("/") + 1);
+    return sql.namesLike.all(value, value, area, area, value).flatMap(({ path: rel }) => {
       const target = wikiTarget(from, rel, namedLike(rel));
       return target ? [{ path: rel, target }] : [];
     });
