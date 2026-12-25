@@ -141,6 +141,8 @@ body {
   height: 100%;
   display: grid;
   grid-template-columns: 340px 1fr;
+  /* Long notes scroll inside their pane, so the top bar stays visible. */
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .sidebar {
@@ -379,16 +381,94 @@ body {
   white-space: nowrap;
 }
 
+.search::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+
+.search-note {
+  padding: 4px 8px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tree-item.search-result {
+  align-items: flex-start;
+}
+
+.result-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.result-folder,
+.result-snippet {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.result-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text);
+}
+
+::highlight(search-match) {
+  background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.row-menu {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 44px;
+  margin-left: auto;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (max-width: 900px), (hover: none) {
+  .row-menu {
+    display: inline-flex;
+  }
+}
+
+.files-btn,
+.path-name {
+  display: none;
+}
+
 .tree-children {
   margin-left: 18px;
   padding-left: 10px;
   border-left: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 
-.main {
+.app > .main {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 
 .topbar {
@@ -403,6 +483,12 @@ body {
 
 [data-theme="light"] .topbar {
   background: color-mix(in srgb, var(--panel) 86%, transparent);
+}
+
+.topbar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
 }
 
 .path {
@@ -482,6 +568,10 @@ body {
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
+.preview {
+  overflow-wrap: break-word;
+}
+
 .preview .muted {
   color: var(--muted);
 }
@@ -489,7 +579,9 @@ body {
 .preview h1,
 .preview h2,
 .preview h3,
-.preview h4 {
+.preview h4,
+.preview h5,
+.preview h6 {
   margin: 0.6em 0 0.35em;
 }
 
@@ -502,7 +594,9 @@ body {
 .preview h3 {
   font-size: 15px;
 }
-.preview h4 {
+.preview h4,
+.preview h5,
+.preview h6 {
   font-size: 13px;
   color: var(--muted);
 }
@@ -551,7 +645,7 @@ body {
   background: var(--selection-bg);
   border: 1px solid var(--selection-border);
   color: var(--text);
-  cursor: default;
+  cursor: pointer;
 }
 
 .preview code {
@@ -577,6 +671,54 @@ body {
   padding: 0;
 }
 
+.diagram {
+  position: relative;
+  margin: 12px 0;
+}
+
+.diagram-canvas {
+  overflow-x: auto;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-surface);
+}
+
+.diagram-canvas svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  background: var(--panel);
+  opacity: 0;
+}
+
+.diagram:hover .diagram-copy,
+.diagram-copy:focus-visible {
+  opacity: 1;
+}
+
+/* No hover: always visible, below the diagram instead of on top of it. */
+@media (hover: none) {
+  .diagram-copy {
+    position: static;
+    margin-top: 8px;
+    opacity: 1;
+  }
+}
+
+.diagram-error {
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 .preview blockquote {
   margin: 0.6em 0;
   padding: 0.2em 0 0.2em 12px;
@@ -587,6 +729,109 @@ body {
 .preview ul,
 .preview ol {
   margin: 0.5em 0 0.6em 1.25em;
+}
+
+.preview li ul,
+.preview li ol {
+  margin: 0;
+}
+
+.preview li > p {
+  margin: 0.35em 0;
+}
+
+.preview .task {
+  list-style: none;
+}
+
+.preview .task > input {
+  width: 16px;
+  height: 16px;
+  margin: 0 8px 0 -24px;
+  vertical-align: -3px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.preview .task.done {
+  color: var(--muted);
+}
+
+.preview .task.done li:not(.done) {
+  color: var(--text);
+}
+
+.preview del {
+  color: var(--muted);
+}
+
+.preview sup {
+  line-height: 0;
+}
+
+.preview .footnotes {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.backlinks {
+  margin: 32px 0 0;
+  padding: 0 0 8px;
+  border-top: 1px solid var(--border);
+}
+
+.backlinks summary {
+  padding: 12px 0;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.preview .backlink {
+  display: block;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--control-bg);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.preview .backlink:hover {
+  border-color: var(--accent);
+}
+
+.properties {
+  margin: 0 0 14px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--control-bg);
+  font-size: 13px;
+}
+
+.properties summary {
+  padding: 8px 0;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.properties dl {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding: 2px 0 12px;
+}
+
+.properties dt {
+  color: var(--muted);
+}
+
+.properties dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .preview table {
@@ -891,6 +1136,24 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+.move-item {
+  width: 100%;
+  appearance: none;
+  border-width: 0 0 1px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+#moveBreadcrumb {
+  margin-bottom: 10px;
+}
+
+#moveList {
+  margin-top: 10px;
+}
+
 .dbx-muted {
   cursor: default;
   color: var(--muted);
@@ -920,12 +1183,280 @@ body {
   white-space: nowrap;
 }
 
+/* Narrow screens: one pane at a time, the file list or the note. */
 @media (max-width: 900px) {
-  .app {
-    grid-template-columns: 1fr;
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
   }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: var(--app-height, 100dvh);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+
+  .app > .main {
+    display: contents;
+  }
+
+  .app[data-pane="files"] .topbar,
+  .app[data-pane="files"] .editor,
+  .app[data-pane="note"] .sidebar,
+  .app[data-pane="note"] .status-right {
+    display: none;
+  }
+
+  /* File list */
   .sidebar {
-    height: 42vh;
+    flex: 1;
     min-width: 0;
+    min-height: 0;
+    border-right: none;
+    box-shadow: none;
+  }
+
+  .sidebar-top {
+    padding: 8px 14px 12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .brand-subtitle {
+    margin-top: 0;
+    min-width: 0;
+  }
+
+  .search {
+    margin-top: 4px;
+  }
+
+  .actions .btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .tree {
+    padding: 8px 8px 20px;
+    -webkit-touch-callout: none;
+  }
+
+  .tree-item {
+    min-height: 46px;
+    padding: 0 0 0 8px;
+  }
+
+  .tree-item .name {
+    flex: 1;
+  }
+
+  .tree-item.search-result {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .search-result .row-menu {
+    margin-top: -10px;
+  }
+
+  .result-folder,
+  .result-snippet,
+  .search-note {
+    font-size: 13px;
+  }
+
+  .properties summary {
+    padding: 12px 0;
+  }
+
+  .preview .task > input {
+    width: 20px;
+    height: 20px;
+    vertical-align: -4px;
+  }
+
+  .preview .task {
+    padding: 4px 0;
+  }
+
+  .tree-children {
+    margin-left: 14px;
+    padding-left: 6px;
+  }
+
+  .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  /* Note */
+  .topbar {
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  .files-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: 4px;
+  }
+
+  .path {
+    flex: 1;
+  }
+
+  .path-name {
+    display: block;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .path-label,
+  .path-value,
+  .shortcut {
+    display: none;
+  }
+
+  /* Changes are auto-saved, so Save only takes up room while editing. */
+  #editBtn[aria-pressed="false"] + #saveBtn {
+    display: none;
+  }
+
+  .editor {
+    padding: 0;
+  }
+
+  .preview,
+  .textarea {
+    border: none;
+    border-radius: 0;
+    padding: 14px 16px 28px;
+    overscroll-behavior: contain;
+  }
+
+  .preview:focus,
+  .textarea:focus {
+    box-shadow: none;
+  }
+
+  .preview {
+    line-height: 1.5;
+  }
+
+  .preview ul,
+  .preview ol {
+    padding-left: 24px;
+  }
+
+  .preview table {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .preview th,
+  .preview td {
+    min-width: 104px;
+  }
+
+  .statusbar {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 6px 14px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .status {
+    flex: 1 0 100%;
+  }
+
+  .status-right {
+    flex: 1;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 10px;
+  }
+
+  .status-right > .meta-sep,
+  .meta-label,
+  .toggle-side span {
+    display: none;
+  }
+
+  .toggle {
+    min-height: 44px;
+  }
+
+  /* Finger-sized controls. Below 16px, iOS zooms in when a field gets focus. */
+  .btn {
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 15px;
+  }
+
+  .search,
+  .dialog-input,
+  .textarea {
+    font-size: 16px;
+  }
+
+  .search,
+  .dialog-input {
+    min-height: 44px;
+  }
+
+  .context-menu {
+    min-width: 210px;
+  }
+
+  .context-item {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  /* Near the top, clear of the on-screen keyboard. */
+  .dialog {
+    margin-top: max(24px, env(safe-area-inset-top));
+    max-height: calc(var(--app-height, 100dvh) - 48px);
+    overflow: auto;
+  }
+
+  .dialog-actions {
+    flex-wrap: wrap;
+  }
+
+  .dbx-crumb,
+  .dbx-item {
+    min-height: 44px;
+  }
+
+  .dbx-crumb {
+    padding: 0 14px;
+  }
+
+  .dbx-list {
+    max-height: 34dvh;
+  }
+}
+
+/* Phone on its side: scroll the whole file list screen, there is no room for a fixed header. */
+@media (max-width: 900px) and (max-height: 480px) {
+  .sidebar {
+    overflow: auto;
+  }
+
+  .tree {
+    flex: none;
+    overflow: visible;
   }
 }
