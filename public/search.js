@@ -26,14 +26,93 @@
     return match ? { frontmatter: match[1] || "", body: text.slice(match[0].length) } : { frontmatter: "", body: text };
   }
 
+  const LINK_MARKUP = /\[\[([^\]\n]+)\]\]/g;
+  const withoutCode = (text) =>
+    text.replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))/gm, " ").replace(/`[^`\n]*`/g, " ");
+
+  const LINK = /\[\[([^\]\n]+)\]\]|\]\(\s*(?:<([^>\n]+\.md(?:#[^>\n]*)?)>|([^\s()]+\.md(?:#[^\s()]*)?))(?:\s+"[^"\n]*")?\s*\)/gi;
+
+  // The note a link text points to, without heading or label. Empty for links to the web or the same note.
+  function linkTarget(wikilink, mdLink) {
+    let target = wikilink !== undefined ? wikilink.replaceAll("\\|", "|").split("|")[0] : mdLink;
+    if (wikilink === undefined) {
+      if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return "";
+      try {
+        target = decodeURIComponent(target);
+      } catch {}
+    }
+    return target.split("#")[0].replaceAll("\\", "/").trim();
+  }
+
+  // Targets of all links to other files in a note.
+  function extractLinks(text) {
+    const targets = new Set();
+    for (const [, wikilink, angled, plain] of withoutCode(text).matchAll(LINK)) {
+      const target = linkTarget(wikilink, angled ?? plain);
+      if (target) targets.add(target);
+    }
+    return targets;
+  }
+
+  // Files are looked up by name first: lower case, without folder and ".md".
+  const linkKey = (target) => target.slice(target.lastIndexOf("/") + 1).replace(/\.md$/i, "").toLowerCase();
+
+  // Which of the files with the right name a link in "from" means, or null.
+  function resolveLink(from, target, candidates) {
+    const folder = from.slice(0, Math.max(0, from.lastIndexOf("/")));
+    const normalize = (path) => {
+      const parts = [];
+      for (const part of path.split("/")) {
+        if (part === "..") parts.pop();
+        else if (part && part !== ".") parts.push(part);
+      }
+      return parts.join("/").replace(/\.md$/i, "").toLowerCase();
+    };
+    const find = (wanted) => candidates.find((path) => normalize(path) === wanted);
+    const nearby = normalize(`${folder}/${target}`);
+    const fromRoot = normalize(target);
+    const isRelative = !target.includes("/") || /^\.\.?\//.test(target);
+    const exact = isRelative ? find(nearby) || find(fromRoot) : find(fromRoot) || find(nearby);
+    if (exact) return exact;
+    // Like Obsidian: anywhere in the vault, the least deep one first.
+    const depth = (path) => path.split("/").length;
+    const anywhere = candidates.filter((path) => `/${normalize(path)}`.endsWith(`/${fromRoot}`));
+    return anywhere.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0] || null;
+  }
+
+  // The text around the first link that "isMatch" accepts, or null.
+  function makeLinkSnippet(text, isMatch) {
+    for (const found of text.matchAll(LINK)) {
+      const target = linkTarget(found[1], found[2] ?? found[3]);
+      if (!target || !isMatch(target)) continue;
+      const lineStart = text.lastIndexOf("\n", found.index) + 1;
+      let start = found.index;
+      let label = found[1]?.replaceAll("\\|", "|").split("|").slice(1).join("|").trim() || target;
+      if (found[1] === undefined) {
+        start = text.lastIndexOf("[", found.index);
+        if (start < lineStart) continue;
+        label = text.slice(start + 1, found.index);
+      }
+      const end = found.index + found[0].length;
+      const lineEnd = text.indexOf("\n", end);
+      const clean = (s) => s.replace(LINK_MARKUP, (_m, wikilink) => wikilink.split("|").pop()).replace(/\s+/g, " ");
+      const before = clean(text.slice(lineStart, start)).replace(/^\s*(?:[-*+>]\s+|#+\s+|\d+[.)]\s+)*(?:\[.\]\s+)?/, "");
+      return {
+        before: before.length > 60 ? `…${before.slice(-60)}` : before,
+        match: label,
+        after: clean(text.slice(end, lineEnd === -1 ? undefined : lineEnd)).slice(0, 140).trimEnd()
+      };
+    }
+    return null;
+  }
+
   function extractTags(text) {
     const { frontmatter, body } = splitFrontmatter(text);
     const tags = new Set();
     const property = /^tags?:(.*(?:\r?\n[ \t]*-[ \t].*)*)/im.exec(frontmatter);
     for (const tag of property?.[1].split(/[\s,[\]"'#]+/) || []) if (tag && tag !== "-") tags.add(tag.toLowerCase());
-    const prose = body
-      .replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))/gm, " ")
-      .replace(/`[^`\n]*`|https?:\/\/\S+|\[\[[^\]]*\]\]/g, " ");
+    const prose = withoutCode(body)
+      .replace(/https?:\/\/\S+|\[\[[^\]]*\]\]/g, " ");
     for (const [, , tag] of prose.matchAll(new RegExp(TAG_PATTERN, "gu"))) tags.add(tag.toLowerCase());
     return tags;
   }
@@ -89,5 +168,18 @@
     return { inName: words.length > 0 && words.every((t) => name.includes(t.value)) };
   }
 
-  return { TAG_PATTERN, UNSPACED, parseQuery, splitFrontmatter, extractTags, termPattern, makeSnippet, matches };
+  return {
+    TAG_PATTERN,
+    UNSPACED,
+    parseQuery,
+    splitFrontmatter,
+    extractTags,
+    extractLinks,
+    linkKey,
+    resolveLink,
+    makeLinkSnippet,
+    termPattern,
+    makeSnippet,
+    matches
+  };
 });

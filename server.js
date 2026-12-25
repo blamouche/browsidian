@@ -560,6 +560,21 @@ async function main() {
           return json(res, 200, found || (await searchNames(vaultReal, query)));
         }
 
+        // Both answer null without a search index.
+        if (req.method === "GET" && reqUrl.pathname === "/api/backlinks") {
+          const limit = Math.min(1000, Math.max(1, Number.parseInt(reqUrl.searchParams.get("limit"), 10) || 20));
+          const found = await searchIndex
+            ?.backlinks(safeRelPath(reqUrl.searchParams.get("path") || ""), limit)
+            .catch((err) => console.error(`Backlinks: ${err.message}`));
+          return json(res, 200, found || null);
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/resolve") {
+          const [from, target] = ["from", "target"].map((key) => (reqUrl.searchParams.get(key) || "").slice(0, 2000));
+          const found = await searchIndex?.resolve(from, target).catch((err) => console.error(`Links: ${err.message}`));
+          return json(res, 200, found || null);
+        }
+
         if (req.method === "GET" && reqUrl.pathname === "/api/list") {
           const dir = reqUrl.searchParams.get("dir") || "";
           const entries = await listDir(vaultReal, dir);

@@ -1,4 +1,4 @@
-// Full-text search for a vault. The index is an SQLite FTS5 database on disk, outside the vault,
+// Full-text search and links between notes for a vault. The index is an SQLite FTS5 database on disk, outside the vault,
 // and lives in a worker thread so indexing never slows down the web server.
 const { Worker, isMainThread, parentPort, workerData } = require("worker_threads");
 const crypto = require("crypto");
@@ -6,9 +6,9 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
-const { UNSPACED, extractTags, makeSnippet, parseQuery } = require("./public/search.js");
+const { UNSPACED, extractLinks, extractTags, linkKey, makeLinkSnippet, makeSnippet, parseQuery, resolveLink } = require("./public/search.js");
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const RESULT_LIMIT = 50;
 const MAX_NOTE_BYTES = 5 * 1024 * 1024;
 const BATCH = 200;
@@ -27,8 +27,8 @@ function supportsIndex() {
   return major > 22 || (major === 22 && minor >= 16); // the first with node:sqlite and FTS5
 }
 
-// Returns { search(query), touch(...paths) }, or null when this Node.js version can't index.
-// search() resolves to null once the index has stopped working.
+// Returns null when this Node.js version can't index.
+// The questions it answers resolve to null once the index has stopped working.
 function createSearchIndex(vaultReal, { dir, shouldIgnoreName }) {
   if (!supportsIndex()) return null;
   const file = indexFileFor(vaultReal, dir);
@@ -53,16 +53,19 @@ function createSearchIndex(vaultReal, { dir, shouldIgnoreName }) {
     if (error) request?.reject(new Error(error));
     else request?.resolve(result);
   });
+  const ask = (question, ...args) => {
+    if (failure) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      waiting.set(id, { resolve, reject });
+      worker.postMessage({ id, question, args });
+    });
+  };
   return {
     file,
-    search(query) {
-      if (failure) return Promise.resolve(null);
-      return new Promise((resolve, reject) => {
-        const id = nextId++;
-        waiting.set(id, { resolve, reject });
-        worker.postMessage({ id, query });
-      });
-    },
+    search: (query) => ask("search", query),
+    backlinks: (note, limit) => ask("backlinks", note, limit),
+    resolve: (from, target) => ask("resolve", from, target),
     // The app changed these paths itself: index them without waiting for a watcher.
     touch(...paths) {
       if (!failure) worker.postMessage({ touch: paths });
@@ -95,6 +98,11 @@ function runWorker({ vault, file, ignored }) {
       CREATE INDEX IF NOT EXISTS files_parent ON files (parent);
       CREATE TABLE IF NOT EXISTS tags (tag TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (tag, file)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS tags_file ON tags (file);
+      CREATE INDEX IF NOT EXISTS files_name ON files (name_lower);
+      CREATE TABLE IF NOT EXISTS links (
+        name TEXT NOT NULL, file INTEGER NOT NULL, target TEXT NOT NULL, PRIMARY KEY (name, file, target)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS links_file ON links (file);
       CREATE VIRTUAL TABLE IF NOT EXISTS notes USING fts5 (
         name, body, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
       );
@@ -125,6 +133,10 @@ function runWorker({ vault, file, ignored }) {
     removeNote: db.prepare("DELETE FROM notes WHERE rowid = ?"),
     addNote: db.prepare("INSERT INTO notes (rowid, name, body) VALUES (?, ?, ?)"),
     addTag: db.prepare("INSERT OR IGNORE INTO tags (tag, file) VALUES (?, ?)"),
+    removeLinks: db.prepare("DELETE FROM links WHERE file = ?"),
+    addLink: db.prepare("INSERT OR IGNORE INTO links (name, file, target) VALUES (?, ?, ?)"),
+    named: db.prepare("SELECT path FROM files WHERE name_lower = ? AND type = 'file'"),
+    linksTo: db.prepare("SELECT f.path, f.mtime, l.target FROM links l JOIN files f ON f.id = l.file WHERE l.name = ?"),
     count: db.prepare("SELECT count(*) AS n FROM files WHERE type = 'file'")
   };
 
@@ -147,7 +159,7 @@ function runWorker({ vault, file, ignored }) {
   function removeTree(rel) {
     transaction(() => {
       for (const { id } of sql.subtree.all(rel, `${rel}/`, `${rel}0`)) {
-        for (const remove of [sql.removeFile, sql.removeTags, sql.removeNote]) remove.run(id);
+        for (const remove of [sql.removeFile, sql.removeTags, sql.removeLinks, sql.removeNote]) remove.run(id);
       }
     });
   }
@@ -173,10 +185,12 @@ function runWorker({ vault, file, ignored }) {
         const name = rel.slice(slash + 1).replace(/\.md$/i, "");
         const { id } = sql.upsert.get(rel, rel.slice(0, Math.max(0, slash)), type, name.toLowerCase(), rel.toLowerCase(), mtime, size);
         sql.removeTags.run(id);
+        sql.removeLinks.run(id);
         sql.removeNote.run(id);
         if (type !== "file" || !isNote(rel)) continue;
         sql.addNote.run(id, splitUnspaced(name), splitUnspaced(text));
         for (const tag of extractTags(text)) sql.addTag.run(tag, id);
+        for (const target of extractLinks(text)) sql.addLink.run(linkKey(target), id, target);
       }
     });
     // Let searches in between batches.
@@ -287,14 +301,17 @@ function runWorker({ vault, file, ignored }) {
   let changedTimer = null;
   function changed(...paths) {
     for (const p of paths) changedPaths.add(p);
-    changedTimer ??= setTimeout(() => {
-      changedTimer = null;
-      const batchOfPaths = [...changedPaths];
-      changedPaths.clear();
-      enqueue(async () => {
-        for (const p of batchOfPaths) await syncPath(p);
-      });
-    }, 200);
+    changedTimer ??= setTimeout(syncChanged, 200);
+  }
+
+  function syncChanged() {
+    clearTimeout(changedTimer);
+    changedTimer = null;
+    const batchOfPaths = [...changedPaths];
+    changedPaths.clear();
+    return enqueue(async () => {
+      for (const p of batchOfPaths) await syncPath(p);
+    });
   }
 
   let ready = false;
@@ -380,10 +397,39 @@ function runWorker({ vault, file, ignored }) {
     return { results, total, contents: true, indexing: !ready, indexed: ready ? undefined : sql.count.get().n };
   }
 
-  parentPort.on("message", async ({ id, query, touch }) => {
+  const namedLike = (target) => sql.named.all(linkKey(target)).map((row) => row.path);
+
+  // The path is null when no file fits. "complete" says if every file has been looked at.
+  function resolve(from, target) {
+    return { path: resolveLink(from, target, namedLike(target)), complete: ready };
+  }
+
+  async function backlinks(note, limit) {
+    // The reader may come straight from the note where they just added the link.
+    if (ready && changedPaths.size) await syncChanged();
+    const candidates = namedLike(note);
+    const pointsHere = (from, target) => linkKey(target) === linkKey(note) && resolveLink(from, target, candidates) === note;
+    const found = new Map();
+    for (const row of sql.linksTo.all(linkKey(note))) {
+      if (row.path !== note && !found.has(row.path) && pointsHere(row.path, row.target)) found.set(row.path, row.mtime);
+    }
+    const newest = [...found].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, limit);
+    const results = await Promise.all(
+      newest.map(async ([rel, mtime]) => {
+        const text = await fsp.readFile(path.join(vault, rel), "utf8").catch(() => null);
+        const snippet = text === null ? null : makeLinkSnippet(text, (target) => pointsHere(rel, target));
+        return { path: rel, name: path.posix.basename(rel), type: "file", mtime, snippet };
+      })
+    );
+    return { results, total: found.size, indexing: !ready };
+  }
+
+  const answers = { search, backlinks, resolve };
+
+  parentPort.on("message", async ({ id, question, args, touch }) => {
     if (touch) return changed(...touch);
     try {
-      parentPort.postMessage({ id, result: await search(query) });
+      parentPort.postMessage({ id, result: await answers[question](...args) });
     } catch (err) {
       parentPort.postMessage({ id, error: err.message });
     }

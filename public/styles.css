@@ -774,6 +774,34 @@ mark {
   font-size: 13px;
 }
 
+.backlinks {
+  margin: 32px 0 0;
+  padding: 0 0 8px;
+  border-top: 1px solid var(--border);
+}
+
+.backlinks summary {
+  padding: 12px 0;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.preview .backlink {
+  display: block;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--control-bg);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.preview .backlink:hover {
+  border-color: var(--accent);
+}
+
 .properties {
   margin: 0 0 14px;
   padding: 0 12px;

@@ -717,32 +717,21 @@ async function openWikiLinkTarget(target) {
 }
 
 async function openLinkedNote(target) {
-  let t = target.trim().replaceAll("\\", "/").replaceAll(/^\/+/g, "");
-  if (!t) return false;
-  if (!hasExtension(t)) t += ".md";
+  setStatus("Looking for the linked note…");
+  const path = await resolveVaultLink(state.activeFile, target.trim().replaceAll("\\", "/"));
+  if (path) await openFile(path);
+  else setStatus(`Link not found: [[${target}]]`);
+  return Boolean(path);
+}
 
-  const currentDir = parentDirOf(state.activeFile);
-  if (!t.includes("/")) {
-    const sameDirCandidate = joinPath(normalizeDir(currentDir), t);
-    try {
-      await openFile(sameDirCandidate);
-      return true;
-    } catch {}
-
-    setStatus("Recherche du lien…");
-    const index = await ensureFileIndex();
-    const key = stripMdExtension(t).toLowerCase();
-    const matches = index.get(key);
-    if (matches && matches.length) {
-      await openFile(matches[0]);
-      return true;
-    }
-    setStatus(`Link not found: [[${target}]]`);
-    return false;
+async function resolveVaultLink(from, target) {
+  if (state.mode === "server") {
+    const params = new URLSearchParams({ from, target });
+    const found = await apiGet(`/api/resolve?${params}`).catch(() => null);
+    if (found?.path || found?.complete) return found.path;
   }
-
-  await openFile(normalizeDir(t));
-  return true;
+  const candidates = (await ensureFileIndex()).get(vaultSearch.linkKey(target)) || [];
+  return vaultSearch.resolveLink(from, target, candidates);
 }
 
 // Scrolls now, and again once images and diagrams above have their size, unless the reader moved on.
@@ -1171,9 +1160,8 @@ async function findImage(noteDir, target) {
       return await readImage(path);
     } catch {}
   }
-  const matches = (await ensureFileIndex()).get(basenameOf(target).toLowerCase()) || [];
-  const match = matches.find((p) => isImagePath(p));
-  return match ? await readImage(match) : null;
+  const match = await resolveVaultLink(state.activeFile || "", basenameOf(target));
+  return match && isImagePath(match) ? await readImage(match) : null;
 }
 
 async function renderVaultImages() {
@@ -1349,6 +1337,125 @@ function showPreview() {
   if (properties) properties.open = arePropertiesOpen();
   updateEditBtn();
   previewReady = Promise.allSettled([renderVaultImages(), renderDiagrams()]);
+  void renderBacklinks();
+}
+
+let backlinksRun = 0;
+
+// Lists the notes that link to this one, below the note.
+async function renderBacklinks() {
+  const run = ++backlinksRun;
+  const path = state.activeFile;
+  if (!path || !canEditActiveFile() || state.mode === "dropbox") return;
+  const section = document.createElement("details");
+  section.className = "backlinks";
+  const summary = document.createElement("summary");
+  const list = document.createElement("div");
+  section.append(summary, list);
+  const isCurrent = () => run === backlinksRun;
+
+  const load = async (limit = 20) => {
+    const found =
+      state.mode === "server"
+        ? await apiGet(`/api/backlinks?${new URLSearchParams({ path, limit })}`)
+        : await findBacklinksInBrowser(path, limit, isCurrent);
+    if (!isCurrent() || !found) return;
+    const { results, total, indexing } = found;
+    const count = total ? `Linked from ${total} note${total === 1 ? "" : "s"}` : "No notes link here";
+    summary.textContent = indexing ? `${count} (still reading your notes)` : count;
+    list.replaceChildren(...results.map(createBacklink));
+    if (total > results.length && limit < 1000) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "btn";
+      more.textContent = "Show more";
+      more.addEventListener("click", () => {
+        more.disabled = true;
+        load(Math.min(1000, limit * 5)).catch((err) => setStatus(`Error: ${err.message}`));
+      });
+      list.append(more);
+    }
+    if (total && !section.isConnected) {
+      section.open = true;
+      previewEl.append(section);
+    }
+    if (indexing) window.setTimeout(() => isCurrent() && load(limit).catch(() => {}), 3000);
+  };
+
+  try {
+    if (state.mode === "browser") {
+      // Here every note has to be read, so only when asked.
+      summary.textContent = "Find notes that link here";
+      previewEl.append(section);
+      section.addEventListener(
+        "toggle",
+        () => {
+          summary.textContent = "Reading notes…";
+          load().catch((err) => (summary.textContent = `Error: ${err.message}`));
+        },
+        { once: true }
+      );
+    } else await load();
+  } catch (err) {
+    if (isCurrent()) setStatus(`Error: ${err.message}`);
+  }
+}
+
+async function findBacklinksInBrowser(note, limit, isCurrent) {
+  const key = vaultSearch.linkKey(note);
+  const index = await ensureFileIndex();
+  const results = [];
+  for (const path of [...index.values()].flat()) {
+    if (!isCurrent()) return null;
+    if (path === note || !path.toLowerCase().endsWith(".md")) continue;
+    const pointsHere = (target) =>
+      vaultSearch.linkKey(target) === key && vaultSearch.resolveLink(path, target, index.get(key) || []) === note;
+    const text = await readFile(path).catch(() => "");
+    if (![...vaultSearch.extractLinks(text)].some(pointsHere)) continue;
+    results.push({ path, name: basenameOf(path), snippet: vaultSearch.makeLinkSnippet(text, pointsHere) });
+  }
+  return { results: results.slice(0, limit), total: results.length };
+}
+
+function createBacklink({ path, name, snippet }) {
+  const row = document.createElement("a");
+  row.className = "backlink";
+  row.href = `?note=${encodeURIComponent(path)}`;
+  row.dataset.backlink = path;
+  const title = document.createElement("div");
+  title.className = "backlink-name";
+  title.textContent = stripMdExtension(name);
+  row.append(title);
+  const folder = parentDirOf(path);
+  if (folder) {
+    const where = document.createElement("div");
+    where.className = "result-folder";
+    where.textContent = folder;
+    row.append(where);
+  }
+  if (snippet) row.append(createSnippet(snippet));
+  return row;
+}
+
+function createSnippet({ before, match, after }) {
+  const snippet = document.createElement("div");
+  snippet.className = "result-snippet";
+  const mark = document.createElement("mark");
+  mark.textContent = match;
+  snippet.append(before, mark, after);
+  return snippet;
+}
+
+// Opens a note from the list and shows where it links back.
+async function openBacklink(path) {
+  const target = state.activeFile;
+  await openFile(path);
+  if (state.activeFile !== path) return;
+  const key = vaultSearch.linkKey(target);
+  const link = [...previewEl.querySelectorAll("a[data-wikilink]")].find(
+    (a) => vaultSearch.linkKey(decodeURIComponent(a.dataset.wikilink).split("#")[0].trim()) === key
+  );
+  if (link) scrollPreviewTo(link, "center");
 }
 
 // Properties are open on wide screens until the reader decides otherwise.
@@ -2115,14 +2222,7 @@ function renderSearchResults() {
       where.textContent = folder;
       text.append(where);
     }
-    if (result.snippet) {
-      const snippet = document.createElement("div");
-      snippet.className = "result-snippet";
-      const mark = document.createElement("mark");
-      mark.textContent = result.snippet.match;
-      snippet.append(result.snippet.before, mark, result.snippet.after);
-      text.append(snippet);
-    }
+    if (result.snippet) text.append(createSnippet(result.snippet));
     treeEl.append(row);
   }
 }
@@ -2143,7 +2243,7 @@ function revealSearchMatches() {
   const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_TEXT);
   while (walker.nextNode() && ranges.length < 500) {
     const node = walker.currentNode;
-    if (node.parentElement.closest(".properties, .diagram")) continue;
+    if (node.parentElement.closest(".properties, .diagram, .backlinks")) continue;
     for (const term of terms) {
       for (const found of node.data.matchAll(vaultSearch.termPattern(term, "giu"))) {
         const range = document.createRange();
@@ -3047,6 +3147,13 @@ previewEl.addEventListener("click", async (e) => {
     return;
   }
   const a = e.target.closest("a");
+  // Ctrl or Cmd click opens a new tab, as with any link.
+  if (a?.dataset.backlink) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    await openBacklink(a.dataset.backlink).catch((err) => setStatus(`Error: ${err.message}`));
+    return;
+  }
   if (a?.dataset.footnote) {
     e.preventDefault();
     scrollPreviewTo(previewEl.querySelector(`[data-footnote-text="${a.dataset.footnote}"]`), "center");

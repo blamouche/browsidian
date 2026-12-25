@@ -30,6 +30,7 @@ It supports four working modes:
 - **Properties** (the YAML block at the top of a note) shown as a list
 - **Checkboxes** that can be ticked in preview, nested lists, footnotes, `==highlights==` and `~~strikethrough~~`
 - Click a **tag** to find the notes that use it
+- **Backlinks**: below each note, the notes that link to it
 - **Images** from the vault in preview: `![[image.png]]`, `![alt](image.png)` (Server and Browser modes)
 - **Mermaid diagrams** in preview (flowcharts, sequence diagrams, charts…), following the Dark / Light theme
 - Drag & drop a file onto a folder to move it
@@ -233,6 +234,12 @@ In **Server mode**, notes are searched with an index on disk, so searches stay f
 - On drives that do not report changes (some network drives), changes made outside the app can take a few minutes to show up in search.
 
 In **Browser** and **Demo** modes, notes are read one by one for each search, which is slower in large vaults. In **Dropbox mode**, only file names are searched.
+
+## Links between notes
+
+A link such as `[[Plan]]` opens the note with that name: first one in the same folder, then anywhere in the vault, the least deeply nested one first. `[[Work/Plan]]` and `[[../Plan]]` also work.
+
+Below each note is a list of the notes that link to it. In Server mode it comes from the search index, so it needs Node.js 22.16 or newer. In Browser mode the list is made when you open it, because every note has to be read. It is not available in Dropbox mode.
 
 ## Security model
 
