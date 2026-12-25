@@ -28,6 +28,7 @@ It supports four working modes:
 - Obsidian **wikilinks** in preview: `[[Note]]`, `[[Note|Alias]]` (click to navigate)
 - Basic Markdown tables in preview
 - Drag & drop a file onto a folder to move it
+- Right-click a file or folder to **rename**, **move** or **delete** it
 - Click a folder to select it (used as default destination for new files/folders)
 - Dark / Light mode toggle (persisted in `localStorage`)
 - Subtle, consistent UI styling (dark + light)
@@ -169,7 +170,11 @@ git rebase origin/main
   - Auto-save runs after ~1.2s without typing (when a file is dirty).
   - Pending changes are saved when you click **Done** or open another note.
   - You can always press **Ctrl+S** (or click **Save**) to save immediately.
-- **Moving files**
+- **Renaming, moving and deleting**
+  - Right-click a file or folder in the tree for **Rename…**, **Move…** and **Delete**.
+  - **Move…** lets you type a destination folder or click through folders to it. A folder that doesn't exist is created.
+  - Moving or renaming the open note (or a folder containing it) keeps it open. Existing files are never overwritten.
+  - Wikilinks in other notes are not rewritten.
   - Drag a file from the tree and drop it on a folder to move it there (a confirmation dialog is shown).
   - You can also drop on empty tree space to move into the selected folder (or the vault root if none is selected).
 

@@ -164,6 +164,40 @@ async function deleteDir(vaultReal, dirRel) {
   return files;
 }
 
+async function moveDir(vaultReal, fromRel, toRel) {
+  const fromAbs = ensureInsideVault(vaultReal, fromRel);
+  const toAbs = ensureInsideVault(vaultReal, toRel);
+  if (fromAbs === vaultReal) throw Object.assign(new Error("Refusing to move the vault root"), { statusCode: 400 });
+  if (toAbs === fromAbs || toAbs.startsWith(fromAbs + path.sep)) {
+    throw Object.assign(new Error("Can't move a folder into itself"), { statusCode: 400 });
+  }
+  const fromSt = await fsp.lstat(fromAbs).catch(() => null);
+  if (!fromSt || !fromSt.isDirectory()) throw Object.assign(new Error("Source is not a directory"), { statusCode: 400 });
+  const parentSt = await fsp.stat(path.dirname(toAbs)).catch(() => null);
+  if (!parentSt || !parentSt.isDirectory()) throw Object.assign(new Error("Destination directory not found"), { statusCode: 400 });
+  const existing = await fsp.lstat(toAbs).catch(() => null);
+  if (existing) throw Object.assign(new Error("Destination already exists"), { statusCode: 409 });
+  // Move file-by-file so tools watching the vault (sync, backup) see an event for
+  // every note, not just for the folder.
+  let files = 0;
+  const walk = async (src, dest) => {
+    await fsp.mkdir(dest);
+    for (const ent of await fsp.readdir(src, { withFileTypes: true })) {
+      const srcEnt = path.join(src, ent.name);
+      const destEnt = path.join(dest, ent.name);
+      if (ent.isDirectory()) {
+        await walk(srcEnt, destEnt);
+      } else {
+        await fsp.rename(srcEnt, destEnt);
+        files += 1;
+      }
+    }
+    await fsp.rmdir(src);
+  };
+  await walk(fromAbs, toAbs);
+  return files;
+}
+
 async function mkdirp(vaultReal, dirRel) {
   const abs = ensureInsideVault(vaultReal, dirRel);
   await fsp.mkdir(abs, { recursive: true });
@@ -518,6 +552,21 @@ async function main() {
           }
           await moveFile(vaultReal, payload.from, payload.to);
           return json(res, 200, { ok: true });
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/movedir") {
+          const bodyBuf = await readBody(req, 1024 * 1024);
+          let payload;
+          try {
+            payload = JSON.parse(bodyBuf.toString("utf8") || "{}");
+          } catch {
+            return json(res, 400, { error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload.from !== "string" || typeof payload.to !== "string") {
+            return json(res, 400, { error: "Expected { from, to }" });
+          }
+          const files = await moveDir(vaultReal, payload.from, payload.to);
+          return json(res, 200, { ok: true, files });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/delete") {

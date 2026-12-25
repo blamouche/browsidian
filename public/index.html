@@ -266,8 +266,26 @@
       </form>
     </dialog>
 
+    <dialog id="moveDialog" class="dialog">
+      <form method="dialog" class="dialog-form">
+        <div class="dialog-title" id="moveTitle">Move</div>
+        <div class="dialog-body">
+          <div id="moveBreadcrumb" class="dbx-breadcrumb" aria-label="Destination path"></div>
+          <label class="dialog-label" for="moveInput">Destination folder (relative to the vault)</label>
+          <input id="moveInput" class="dialog-input" placeholder="Vault root" autocomplete="off" />
+          <div class="dialog-help">Type a folder path, or click folders to navigate. A folder that doesn't exist is created.</div>
+          <div id="moveList" class="dbx-list" aria-label="Folders"></div>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel" class="btn btn-secondary">Cancel</button>
+          <button value="ok" class="btn btn-primary">Move here</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="contextMenu" class="context-menu" hidden>
-      <button id="contextRenameFile" class="context-item" type="button" data-for="file">Rename file</button>
+      <button id="contextRename" class="context-item" type="button" data-for="file dir">Rename…</button>
+      <button id="contextMove" class="context-item" type="button" data-for="file dir">Move…</button>
       <button id="contextDeleteFile" class="context-item" type="button" data-for="file">Delete file</button>
       <button id="contextDeleteFolder" class="context-item" type="button" data-for="dir">Delete folder</button>
     </div>

@@ -900,6 +900,24 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+.move-item {
+  width: 100%;
+  appearance: none;
+  border-width: 0 0 1px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+#moveBreadcrumb {
+  margin-bottom: 10px;
+}
+
+#moveList {
+  margin-top: 10px;
+}
+
 .dbx-muted {
   cursor: default;
   color: var(--muted);

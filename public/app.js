@@ -17,7 +17,8 @@ const appVersionEl = document.getElementById("appVersion");
 const themeToggleEl = document.getElementById("themeToggle");
 const contextMenuEl = document.getElementById("contextMenu");
 const contextDeleteFileEl = document.getElementById("contextDeleteFile");
-const contextRenameFileEl = document.getElementById("contextRenameFile");
+const contextRenameEl = document.getElementById("contextRename");
+const contextMoveEl = document.getElementById("contextMove");
 const contextDeleteFolderEl = document.getElementById("contextDeleteFolder");
 
 const promptDialog = document.getElementById("promptDialog");
@@ -25,6 +26,12 @@ const promptTitle = document.getElementById("promptTitle");
 const promptLabel = document.getElementById("promptLabel");
 const promptInput = document.getElementById("promptInput");
 const promptHelp = document.getElementById("promptHelp");
+
+const moveDialog = document.getElementById("moveDialog");
+const moveTitle = document.getElementById("moveTitle");
+const moveBreadcrumb = document.getElementById("moveBreadcrumb");
+const moveInput = document.getElementById("moveInput");
+const moveList = document.getElementById("moveList");
 
 const vaultDialog = document.getElementById("vaultDialog");
 const vaultChooseBtn = document.getElementById("vaultChooseBtn");
@@ -417,13 +424,26 @@ Have fun exploring Browsidian.`;
     save(data);
   }
 
+  function moveDir(fromRel, toRel) {
+    const data = ensureSeed();
+    const from = normalize(fromRel);
+    const to = normalize(toRel);
+    if (!from || !to) throw new Error("Invalid path");
+    if (!data.dirs[from]) throw new Error("Folder not found");
+    if (to in data.files || data.dirs[to]) throw new Error("Destination already exists");
+    const remap = (p) => (p === from || p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    data.files = Object.fromEntries(Object.entries(data.files).map(([p, v]) => [remap(p), v]));
+    data.dirs = Object.fromEntries(Object.entries(data.dirs).map(([p, v]) => [remap(p), v]));
+    save(data);
+  }
+
   function clear() {
     try {
       localStorage.removeItem(KEY);
     } catch {}
   }
 
-  return { listDir, readFile, writeFile, mkdir, deleteFile, deleteDir, moveFile, clear };
+  return { listDir, readFile, writeFile, mkdir, deleteFile, deleteDir, moveFile, moveDir, clear };
 })();
 
 async function tryGetPackageJsonVersion() {
@@ -1052,7 +1072,10 @@ function showContextMenu({ x, y, path, type }) {
   if (!contextMenuEl) return;
   contextMenuEl.hidden = false;
   contextMenuEl.dataset.path = path || "";
-  for (const item of contextMenuEl.querySelectorAll(".context-item")) item.hidden = item.dataset.for !== type;
+  contextMenuEl.dataset.type = type || "";
+  for (const item of contextMenuEl.querySelectorAll(".context-item")) {
+    item.hidden = !item.dataset.for.split(" ").includes(type);
+  }
 
   const padding = 8;
   const vw = window.innerWidth;
@@ -1409,12 +1432,53 @@ async function moveFilePath(fromRel, toRel) {
   if (state.mode === "browser") {
     const exists = await pathExistsBrowser(toRel);
     if (exists) throw new Error("Destination already exists");
-    const content = await readFileBrowser(fromRel);
-    await writeFileBrowser(toRel, content);
+    await copyFileBrowser(fromRel, toRel);
     await deleteFileBrowser(fromRel);
     return;
   }
   await apiSend("POST", "/api/move", { from: fromRel, to: toRel });
+}
+
+// Copies bytes, not text, so images and other attachments survive a move.
+async function copyFileBrowser(fromRel, toRel) {
+  const source = await (await getFileHandleByPath(fromRel, { create: false })).getFile();
+  const target = await getFileHandleByPath(toRel, { create: true });
+  const writable = await target.createWritable();
+  await writable.write(source);
+  await writable.close();
+}
+
+async function copyDirBrowser(fromRel, toRel) {
+  const source = await getDirHandleByPath(fromRel, { create: false });
+  await getDirHandleByPath(toRel, { create: true });
+  for await (const [name, handle] of source.entries()) {
+    if (handle.kind === "directory") await copyDirBrowser(joinPath(fromRel, name), joinPath(toRel, name));
+    else await copyFileBrowser(joinPath(fromRel, name), joinPath(toRel, name));
+  }
+}
+
+async function moveDirPath(fromRel, toRel) {
+  const from = normalizeDir(fromRel);
+  const to = normalizeDir(toRel);
+  if (from === to) return;
+  if (!from) throw new Error("Refusing to move the vault root");
+  if (to.startsWith(`${from}/`)) throw new Error("Can't move a folder into itself");
+  if (state.mode === "demo") {
+    demoVaultStore.moveDir(from, to);
+    return;
+  }
+  if (state.mode === "dropbox") {
+    await dropboxApiJson("move", { fromPath: dropboxPathFor(from), toPath: dropboxPathFor(to) });
+    return;
+  }
+  if (state.mode === "browser") {
+    if (await pathExistsBrowser(to)) throw new Error("Destination already exists");
+    // The original is only removed once everything has been copied.
+    await copyDirBrowser(from, to);
+    await deleteDirPath(from);
+    return;
+  }
+  await apiSend("POST", "/api/movedir", { from, to });
 }
 
 function iconFor(entry) {
@@ -2068,6 +2132,128 @@ treeEl.addEventListener("click", async (e) => {
   }
 });
 
+// Reloads every open folder, dropping the ones that no longer exist.
+async function reloadTree() {
+  state.childrenByDir = new Map();
+  await ensureDirLoaded("");
+  await Promise.all(
+    [...state.expandedDirs].map((dir) => ensureDirLoaded(dir).catch(() => state.expandedDirs.delete(dir)))
+  );
+}
+
+// Moves or renames a file or folder, and keeps the open note and tree in step.
+async function moveEntry(from, to, type) {
+  await runExclusive(async () => {
+    await writeActiveFile();
+    if (type === "dir") await moveDirPath(from, to);
+    else await moveFilePath(from, to);
+
+    const remap = (p) => (p === from || p?.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    state.expandedDirs = new Set([...state.expandedDirs].map(remap));
+    state.selectedDir = remap(state.selectedDir);
+    const active = remap(state.activeFile);
+    if (active !== state.activeFile) {
+      state.activeFile = active;
+      setActivePath(active, { replace: true });
+    }
+  });
+  invalidateFileIndex();
+  const parts = splitPath(parentDirOf(to));
+  for (let i = 1; i <= parts.length; i++) state.expandedDirs.add(parts.slice(0, i).join("/"));
+  await reloadTree();
+  renderTree();
+}
+
+// Resolves to a folder path ("" is the vault root), or null when cancelled.
+function showFolderPicker({ title, initialDir, excludeDir }) {
+  let loadId = 0;
+
+  const navigate = async (dir) => {
+    const id = ++loadId;
+    moveInput.value = dir;
+    const parts = splitPath(dir);
+    moveBreadcrumb.replaceChildren(
+      ...["Vault", ...parts].map((label, i) => {
+        const crumb = document.createElement("button");
+        crumb.type = "button";
+        crumb.className = "dbx-crumb";
+        crumb.textContent = label;
+        crumb.addEventListener("click", () => void navigate(parts.slice(0, i).join("/")));
+        return crumb;
+      })
+    );
+    const message = (text) => {
+      const el = document.createElement("div");
+      el.className = "dbx-item dbx-muted";
+      el.textContent = text;
+      moveList.replaceChildren(el);
+    };
+    message("Loading…");
+    try {
+      const folders = (await listDir(dir)).filter((e) => e.type === "dir" && e.path !== excludeDir);
+      if (id !== loadId) return;
+      if (!folders.length) return message("No subfolders.");
+      moveList.replaceChildren(
+        ...folders.map((f) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "dbx-item move-item";
+          item.textContent = f.name;
+          item.addEventListener("click", () => void navigate(f.path));
+          return item;
+        })
+      );
+    } catch (err) {
+      if (id === loadId) message(`Error: ${err.message}`);
+    }
+  };
+
+  moveTitle.textContent = title;
+  moveDialog.returnValue = ""; // Esc keeps the previous value otherwise
+  moveDialog.showModal();
+  void navigate(normalizeDir(initialDir));
+  moveInput.focus();
+
+  return new Promise((resolve) => {
+    const onKeyDown = (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      moveDialog.close("ok");
+    };
+    moveInput.addEventListener("keydown", onKeyDown);
+    moveDialog.addEventListener(
+      "close",
+      () => {
+        loadId += 1;
+        moveInput.removeEventListener("keydown", onKeyDown);
+        resolve(moveDialog.returnValue === "ok" ? splitPath(moveInput.value).join("/") : null);
+      },
+      { once: true }
+    );
+  });
+}
+
+async function promptMove(from, type) {
+  const name = basenameOf(from);
+  const dir = await showFolderPicker({
+    title: `Move ${name}`,
+    initialDir: parentDirOf(from),
+    excludeDir: type === "dir" ? from : null
+  });
+  if (dir === null) return;
+  const to = joinPath(dir, name);
+  if (to === from) {
+    setStatus("No move.");
+    return;
+  }
+  if (dir.split("/").some((p) => p === "." || p === "..")) throw new Error("Invalid folder path");
+  if (type === "dir" && `${dir}/`.startsWith(`${from}/`)) throw new Error("Can't move a folder into itself");
+  setStatus("Moving…");
+  if (dir) await mkdir(dir);
+  await moveEntry(from, to, type);
+  setStatus(`Moved to ${dir || "the vault root"}.`);
+}
+
 function clearDropTargets() {
   treeEl.querySelectorAll(".tree-item.drop-target").forEach((el) => el.classList.remove("drop-target"));
 }
@@ -2146,23 +2332,7 @@ treeEl.addEventListener("drop", async (e) => {
     const ok = confirm(`Move\n\n${from}\n\n→ ${to}\n\nConfirm?`);
     if (!ok) return;
     setStatus("Moving…");
-    await moveFilePath(from, to);
-    invalidateFileIndex();
-    const fromParent = parentDirOf(from);
-    const toParent = parentDirOf(to);
-    state.childrenByDir.delete(fromParent);
-    state.childrenByDir.delete(toParent);
-    await ensureDirLoaded(fromParent);
-    if (toParent !== fromParent) await ensureDirLoaded(toParent);
-    state.expandedDirs.add(toParent);
-
-    if (state.activeFile === from) {
-      state.activeFile = to;
-      setActivePath(to, { replace: true });
-      setDirty(false);
-    }
-
-    renderTree();
+    await moveEntry(from, to, "file");
     setStatus("Moved.");
   } catch (err) {
     setStatus(`Error: ${err.message}`);
@@ -2562,49 +2732,32 @@ treeEl.addEventListener("contextmenu", (e) => {
   showContextMenu({ x: e.clientX, y: e.clientY, path: row.dataset.path, type: row.dataset.type });
 });
 
-async function renameFile(p) {
+async function renameEntry(p, type) {
+  const isFile = type === "file";
   const oldName = basenameOf(p);
   const pending = showPrompt({
-    title: "Rename file",
+    title: isFile ? "Rename file" : "Rename folder",
     label: "New name",
-    help: "Stays in the same folder. Drag the file onto a folder to move it.",
+    help: "Stays in the same folder. Use Move… to put it somewhere else.",
     placeholder: oldName,
     value: oldName
   });
   // Pre-select the name without its extension, like Finder/Obsidian.
-  const dot = oldName.lastIndexOf(".");
+  const dot = isFile ? oldName.lastIndexOf(".") : -1;
   if (dot > 0) promptInput.setSelectionRange(0, dot);
   const input = await pending;
   if (input === null) return;
 
   let name = input.trim();
   if (!name || name === oldName) return;
-  if (name.includes("/") || name.includes("\\")) {
-    alert("A file name can't contain '/'. Drag the file onto a folder to move it.");
+  if (name.includes("/") || name.includes("\\") || name === "." || name === "..") {
+    alert("A name can't contain '/'. Use Move… to put it in another folder.");
     return;
   }
-  if (oldName.toLowerCase().endsWith(".md") && !name.toLowerCase().endsWith(".md")) name = `${name}.md`;
-
-  const to = joinPath(parentDirOf(p), name);
-  const isActive = state.activeFile === p;
-  if (isActive && state.dirty) {
-    clearAutosaveTimer();
-    await saveCurrent();
-  }
+  if (isFile && oldName.toLowerCase().endsWith(".md") && !name.toLowerCase().endsWith(".md")) name = `${name}.md`;
 
   setStatus("Renaming…");
-  await moveFilePath(p, to);
-  invalidateFileIndex();
-  const parent = parentDirOf(p);
-  state.childrenByDir.delete(parent);
-  await ensureDirLoaded(parent);
-
-  if (isActive) {
-    state.activeFile = to;
-    setActivePath(to, { replace: true });
-  }
-
-  renderTree();
+  await moveEntry(p, joinPath(parentDirOf(p), name), type);
   setStatus(`Renamed to ${name}.`);
 }
 
@@ -2615,7 +2768,7 @@ async function deleteFolder(d) {
 
   if (state.activeFile && inside(state.activeFile)) clearActiveFile();
   setStatus("Deleting folder…");
-  await deleteDirPath(d);
+  await runExclusive(() => deleteDirPath(d));
   invalidateFileIndex();
 
   for (const key of [...state.childrenByDir.keys()]) if (inside(key)) state.childrenByDir.delete(key);
@@ -2629,14 +2782,17 @@ async function deleteFolder(d) {
   setStatus("Folder deleted.");
 }
 
-if (contextRenameFileEl) {
-  contextRenameFileEl.addEventListener("click", async (e) => {
+for (const [item, action] of [
+  [contextRenameEl, renameEntry],
+  [contextMoveEl, promptMove]
+]) {
+  item?.addEventListener("click", async (e) => {
     e.preventDefault();
-    const p = contextMenuEl?.dataset?.path;
+    const { path: p, type } = contextMenuEl.dataset;
     hideContextMenu();
     if (!p) return;
     try {
-      await renameFile(p);
+      await action(p, type);
     } catch (err) {
       setStatus(`Error: ${err.message}`);
     }
@@ -2667,20 +2823,12 @@ if (contextDeleteFileEl) {
     if (!ok) return;
     try {
       setStatus("Deleting…");
-      await deleteFilePath(p);
+      if (state.activeFile === p) clearActiveFile();
+      await runExclusive(() => deleteFilePath(p));
       invalidateFileIndex();
       const parent = parentDirOf(p);
       state.childrenByDir.delete(parent);
       await ensureDirLoaded(parent);
-
-      if (state.activeFile === p) {
-        state.activeFile = null;
-        state.activeFileContent = "";
-        editorEl.value = "";
-        showPreview();
-        setActivePath("");
-        setDirty(false);
-      }
 
       renderTree();
       setStatus("Deleted.");
