@@ -141,6 +141,8 @@ body {
   height: 100%;
   display: grid;
   grid-template-columns: 340px 1fr;
+  /* Long notes scroll inside their pane, so the top bar stays visible. */
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .sidebar {
@@ -389,6 +391,7 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 
 .topbar {
@@ -403,6 +406,12 @@ body {
 
 [data-theme="light"] .topbar {
   background: color-mix(in srgb, var(--panel) 86%, transparent);
+}
+
+.topbar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
 }
 
 .path {
@@ -923,6 +932,26 @@ body {
 @media (max-width: 900px) {
   .app {
     grid-template-columns: 1fr;
+    grid-template-rows: none;
+  }
+  .textarea {
+    min-height: 65vh;
+  }
+  .statusbar,
+  .status-right {
+    flex-wrap: wrap;
+  }
+  .status-right {
+    flex-shrink: 1;
+  }
+  /* The page itself scrolls here. */
+  .main {
+    min-height: auto;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
   }
   .sidebar {
     height: 42vh;

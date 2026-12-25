@@ -3,6 +3,7 @@ const searchEl = document.getElementById("search");
 const editorEl = document.getElementById("editor");
 const previewEl = document.getElementById("preview");
 const saveBtn = document.getElementById("saveBtn");
+const editBtn = document.getElementById("editBtn");
 const statusEl = document.getElementById("status");
 const currentPathEl = document.getElementById("currentPath");
 const dirtyEl = document.getElementById("dirty");
@@ -53,8 +54,6 @@ const state = {
   dirty: false,
   filter: "",
   autosaveTimer: null,
-  autosaveInFlight: false,
-  autosaveQueued: false,
   draggingPath: null,
   fileIndex: null,
   fileIndexPromise: null
@@ -238,7 +237,7 @@ Welcome! This is a **safe, in-browser demo vault** that lets you try the UI with
 
 1. Click **New file**
 2. Type \`My first note\` (we’ll create \`My first note.md\`)
-3. Write some Markdown, then click outside the editor to preview
+3. Write some Markdown, then click **Done** to preview
 4. Create a link: \`[[My first note]]\` or \`[[Another note]]\` and click it in preview
 
 ## Tips & shortcuts
@@ -867,28 +866,75 @@ function renderMarkdownBasic(md) {
   closeList();
   closeBlockquote();
   if (inCode) html += `</code></pre>`;
-  if (!html) return `<div class="muted">Empty document. Click to edit…</div>`;
+  if (!html) return `<div class="muted">Empty document. Click Edit to start writing.</div>`;
   return html;
+}
+
+function canEditActiveFile() {
+  return Boolean(state.activeFile) && state.activeFile.toLowerCase().endsWith(".md");
+}
+
+function isEditing() {
+  return !editorEl.hidden;
+}
+
+function updateEditBtn() {
+  const editing = isEditing();
+  editBtn.disabled = !canEditActiveFile();
+  editBtn.title = editing ? "Done (Ctrl+E or Esc)" : "Edit (Ctrl+E)";
+  editBtn.setAttribute("aria-pressed", String(editing));
+  editBtn.querySelector(".btn-label").textContent = editing ? "Done" : "Edit";
+  editBtn.querySelector("use").setAttribute("href", editing ? "#i-check" : "#i-edit");
 }
 
 function showPreview() {
   editorEl.hidden = true;
   previewEl.hidden = false;
   const content = state.activeFile ? editorEl.value : "";
-  const isMd = state.activeFile ? state.activeFile.toLowerCase().endsWith(".md") : false;
   previewEl.innerHTML = state.activeFile
-    ? isMd
+    ? canEditActiveFile()
       ? renderMarkdownBasic(content)
       : `<div class="muted">File not supported</div>`
     : `<div class="muted">Select a file on the left…</div>`;
+  updateEditBtn();
 }
 
 function showEditor({ focus } = { focus: true }) {
-  if (!state.activeFile) return;
-  if (!state.activeFile.toLowerCase().endsWith(".md")) return;
+  if (!canEditActiveFile()) return;
   previewEl.hidden = true;
   editorEl.hidden = false;
-  if (focus) editorEl.focus();
+  updateEditBtn();
+  if (focus) editorEl.focus({ preventScroll: true });
+}
+
+// Long notes: keep roughly the same place on screen when switching views.
+// On narrow screens the page scrolls instead of the pane.
+function switchKeepingScroll(from, to, show) {
+  const clamp = (n) => Math.min(1, Math.max(0, n || 0));
+  const range = from.scrollHeight - from.clientHeight;
+  const rect = from.getBoundingClientRect();
+  const ratio = clamp(range > 1 ? from.scrollTop / range : -rect.top / (rect.height - window.innerHeight));
+  show();
+  const toRange = to.scrollHeight - to.clientHeight;
+  if (toRange > 1) {
+    to.scrollTop = ratio * toRange;
+    return;
+  }
+  const toRect = to.getBoundingClientRect();
+  if (toRect.height > window.innerHeight && ratio > 0) {
+    window.scrollBy(0, toRect.top + ratio * (toRect.height - window.innerHeight));
+  }
+}
+
+function startEditing() {
+  if (!canEditActiveFile() || isEditing()) return;
+  switchKeepingScroll(previewEl, editorEl, () => showEditor({ focus: true }));
+}
+
+async function stopEditing() {
+  if (!isEditing()) return;
+  switchKeepingScroll(editorEl, previewEl, showPreview);
+  await saveCurrent();
 }
 
 function showVaultModal() {
@@ -1096,9 +1142,9 @@ async function openNoteFromUrl() {
   const target = getUrlNote();
   if (target === (state.activeFile || "")) return;
   if (!target) {
-    if (state.dirty) {
-      clearAutosaveTimer();
-      await saveCurrent();
+    if (!(await leaveCurrentNote())) {
+      syncUrlToNote(state.activeFile, { replace: true });
+      return;
     }
     clearActiveFile();
     renderTree();
@@ -1485,32 +1531,70 @@ async function toggleDir(dir) {
 
 async function openFile(filePath) {
   if (!filePath) return;
-  if (state.dirty) {
-    const ok = confirm("You have unsaved changes. Continue without saving?");
-    if (!ok) return;
-  }
-  clearAutosaveTimer();
+  if (!(await leaveCurrentNote())) return;
   setStatus(`Opening: ${filePath}`);
-  const content = await readFile(filePath);
+  let content = await readFile(filePath);
+  // The current note stays editable while the next one loads.
+  if (state.dirty) {
+    if (!(await leaveCurrentNote())) return;
+    if (state.activeFile === filePath) content = editorEl.value;
+  }
   state.activeFile = filePath;
   state.selectedDir = parentDirOf(filePath);
   state.activeFileContent = content;
   editorEl.value = content;
+  editorEl.setSelectionRange(0, 0);
+  editorEl.scrollTop = 0;
   setActivePath(filePath);
   setDirty(false);
   showPreview();
+  previewEl.scrollTop = 0;
   setStatus("Ready.");
   renderTree();
 }
 
+// Vault writes run one at a time, so a save can't overlap another save, or
+// recreate a file that is being moved or deleted.
+let vaultQueue = Promise.resolve();
+
+function runExclusive(fn) {
+  const run = vaultQueue.then(fn);
+  vaultQueue = run.catch(() => {});
+  return run;
+}
+
+// Only call from inside runExclusive().
+async function writeActiveFile() {
+  const path = state.activeFile;
+  if (!path || !state.dirty) return;
+  const content = editorEl.value;
+  await writeFile(path, content);
+  if (state.activeFile !== path) return;
+  // Text typed while the write was in flight is still unsaved.
+  state.activeFileContent = content;
+  setDirty(editorEl.value !== content);
+  if (state.dirty) scheduleAutosave();
+}
+
 async function saveCurrent() {
   if (!state.activeFile) return;
+  clearAutosaveTimer();
   setStatus("Saving…");
-  await writeFile(state.activeFile, editorEl.value);
-  state.activeFileContent = editorEl.value;
-  setDirty(false);
+  await runExclusive(writeActiveFile);
   setStatus("Saved.");
-  showPreview();
+}
+
+// Saves pending edits before another note (or none) is shown.
+async function leaveCurrentNote() {
+  try {
+    while (state.dirty) await saveCurrent();
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+    if (!confirm("Your changes could not be saved. Continue without saving?")) return false;
+    setDirty(false);
+  }
+  clearAutosaveTimer();
+  return true;
 }
 
 function clearAutosaveTimer() {
@@ -1529,28 +1613,13 @@ function scheduleAutosave() {
 }
 
 async function autosaveNow() {
-  if (!state.activeFile) return;
-  if (!state.dirty) return;
-  if (state.autosaveInFlight) {
-    state.autosaveQueued = true;
-    return;
-  }
-  state.autosaveInFlight = true;
+  if (!state.activeFile || !state.dirty) return;
   try {
     setStatus("Auto-saving…");
-    await writeFile(state.activeFile, editorEl.value);
-    state.activeFileContent = editorEl.value;
-    setDirty(false);
+    await runExclusive(writeActiveFile);
     setStatus("Auto-saved.");
-    if (document.activeElement !== editorEl) showPreview();
   } catch (err) {
     setStatus(`Auto-save error: ${err.message}`);
-  } finally {
-    state.autosaveInFlight = false;
-    if (state.autosaveQueued) {
-      state.autosaveQueued = false;
-      scheduleAutosave();
-    }
   }
 }
 
@@ -1560,6 +1629,7 @@ function showPrompt({ title, label, help, placeholder, value }) {
   promptHelp.textContent = help || "";
   promptInput.value = value || "";
   promptInput.placeholder = placeholder || "";
+  promptDialog.returnValue = ""; // Esc keeps the previous value otherwise
   promptDialog.showModal();
   promptInput.focus();
   const len = promptInput.value.length;
@@ -1916,10 +1986,7 @@ function clearActiveFile() {
 }
 
 async function selectFolder(dirRel) {
-  if (state.dirty) {
-    const ok = confirm("You have unsaved changes. Continue without saving?");
-    if (!ok) return;
-  }
+  if (!(await leaveCurrentNote())) return;
   if (state.activeFile) clearActiveFile();
   setSelectedDir(dirRel);
   setStatus("Ready.");
@@ -1980,6 +2047,7 @@ async function createFile() {
   setStatus("File created.");
   renderTree();
   await openFile(finalPath);
+  if (state.activeFile === finalPath) startEditing();
 }
 
 treeEl.addEventListener("click", async (e) => {
@@ -2109,11 +2177,22 @@ editorEl.addEventListener("input", () => {
   if (state.dirty) scheduleAutosave();
 });
 
-editorEl.addEventListener("blur", () => {
-  if (!state.activeFile) return;
-  if (state.dirty) scheduleAutosave();
-  showPreview();
+editorEl.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.isComposing) return;
+  e.preventDefault();
+  void toggleEditing();
 });
+
+async function toggleEditing() {
+  try {
+    if (isEditing()) await stopEditing();
+    else startEditing();
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+  }
+}
+
+editBtn.addEventListener("click", () => void toggleEditing());
 
 previewEl.addEventListener("click", async (e) => {
   const a = e.target.closest("a");
@@ -2127,9 +2206,7 @@ previewEl.addEventListener("click", async (e) => {
         setStatus(`Error: ${err.message}`);
       }
     }
-    return;
   }
-  showEditor({ focus: true });
 });
 
 saveBtn.addEventListener("click", async () => {
@@ -2148,6 +2225,12 @@ document.addEventListener("keydown", async (e) => {
     } catch (err) {
       setStatus(`Error: ${err.message}`);
     }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+    if (document.querySelector("dialog[open]") || !canEditActiveFile()) return;
+    e.preventDefault();
+    await toggleEditing();
   }
 });
 
@@ -2189,11 +2272,9 @@ function resetUiState() {
   state.selectedDir = null;
   state.filter = searchEl.value || "";
   editorEl.value = "";
-  previewEl.innerHTML = `<div class="muted">Select a file on the left…</div>`;
-  previewEl.hidden = false;
-  editorEl.hidden = true;
   setActivePath("");
   setDirty(false);
+  showPreview();
 }
 
 async function selectLocalVault() {

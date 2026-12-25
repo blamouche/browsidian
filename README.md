@@ -23,7 +23,7 @@ It supports four working modes:
 - In creation dialogs, press Enter to confirm
 - New files must be Markdown (`.md`)
 - Edit Markdown with **auto-save** (~1s inactivity) and **Ctrl+S**
-- **Preview mode** (basic Markdown → HTML) when not focused; click to edit Markdown
+- **Preview mode** (basic Markdown → HTML) by default, so text can be selected and copied; **Edit** button (or **Ctrl+E**) to edit Markdown
 - Non-`.md` files show "File not supported" in preview
 - Obsidian **wikilinks** in preview: `[[Note]]`, `[[Note|Alias]]` (click to navigate)
 - Basic Markdown tables in preview
@@ -150,8 +150,9 @@ git rebase origin/main
 
 - **Preview vs Edit**
   - When a file is opened, the app shows an HTML preview.
-  - Click the preview to switch to Markdown editing.
-  - When the editor loses focus, it switches back to preview.
+  - Click **Edit** (or press **Ctrl+E**) to switch to Markdown editing. Clicking the preview only follows links, so text can be selected and copied.
+  - The editor stays open until you click **Done** (or press **Ctrl+E** / **Esc**), including after a save or when the window loses focus.
+  - New files open directly in the editor.
 - **Note links**
   - Opening a note puts it in the address bar as `?note=<path relative to the vault>` (for example `/?note=Projects/Plan.md`).
   - Loading that URL opens the note directly and expands its folders in the tree, so the URL can be shared or bookmarked.
@@ -166,6 +167,7 @@ git rebase origin/main
   - When a folder path is pre-filled (ending with `/`), the cursor is placed at the end (no auto-selection).
 - **Saving**
   - Auto-save runs after ~1.2s without typing (when a file is dirty).
+  - Pending changes are saved when you click **Done** or open another note.
   - You can always press **Ctrl+S** (or click **Save**) to save immediately.
 - **Moving files**
   - Drag a file from the tree and drop it on a folder to move it there (a confirmation dialog is shown).
