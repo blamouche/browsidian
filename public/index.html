@@ -2,7 +2,7 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="app-version" content="__APP_VERSION__" />
     <title>Browsidian</title>
     <link rel="icon" type="image/png" href="/img/browsidian.png" />
@@ -14,6 +14,12 @@
     <svg class="icon-sprite" aria-hidden="true">
       <symbol id="i-chevron-right" viewBox="0 0 24 24">
         <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-chevron-left" viewBox="0 0 24 24">
+        <path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-more" viewBox="0 0 24 24">
+        <path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
       </symbol>
       <symbol id="i-chevron-down" viewBox="0 0 24 24">
         <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -109,7 +115,7 @@
       </symbol>
     </svg>
 
-    <div class="app">
+    <div id="app" class="app" data-pane="files">
       <aside class="sidebar">
         <div class="sidebar-top">
           <div class="brand">
@@ -148,7 +154,12 @@
 
       <main class="main">
         <header class="topbar">
+          <button id="filesBtn" class="btn files-btn" type="button" aria-label="Back to files">
+            <svg class="icon-svg" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+            <span>Files</span>
+          </button>
           <div class="path">
+            <span id="currentName" class="path-name"></span>
             <span class="path-label">File:</span>
             <span id="currentPath" class="path-value">—</span>
             <span id="dirty" class="dirty" title="Unsaved changes" hidden>●</span>
@@ -160,7 +171,7 @@
             </button>
             <button id="saveBtn" class="btn btn-primary" disabled>
               <svg class="icon-svg" aria-hidden="true"><use href="#i-save"></use></svg>
-              <span>Save (Ctrl+S)</span>
+              <span>Save<span class="shortcut"> (Ctrl+S)</span></span>
             </button>
           </div>
         </header>
@@ -193,7 +204,7 @@
                 rel="noreferrer noopener"
               >
                 <svg class="icon-svg meta-icon" aria-hidden="true"><use href="#i-github"></use></svg>
-                <span>GitHub</span>
+                <span class="meta-label">GitHub</span>
               </a>
             </div>
             <span class="meta-sep" aria-hidden="true">•</span>
@@ -273,7 +284,7 @@
           <div id="moveBreadcrumb" class="dbx-breadcrumb" aria-label="Destination path"></div>
           <label class="dialog-label" for="moveInput">Destination folder (relative to the vault)</label>
           <input id="moveInput" class="dialog-input" placeholder="Vault root" autocomplete="off" />
-          <div class="dialog-help">Type a folder path, or click folders to navigate. A folder that doesn't exist is created.</div>
+          <div class="dialog-help">Type a folder path, or pick folders to navigate. A folder that doesn't exist is created.</div>
           <div id="moveList" class="dbx-list" aria-label="Folders"></div>
         </div>
         <div class="dialog-actions">

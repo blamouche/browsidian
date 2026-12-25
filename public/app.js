@@ -5,6 +5,9 @@ const previewEl = document.getElementById("preview");
 const saveBtn = document.getElementById("saveBtn");
 const editBtn = document.getElementById("editBtn");
 const statusEl = document.getElementById("status");
+const appEl = document.getElementById("app");
+const filesBtn = document.getElementById("filesBtn");
+const currentNameEl = document.getElementById("currentName");
 const currentPathEl = document.getElementById("currentPath");
 const dirtyEl = document.getElementById("dirty");
 const vaultNameEl = document.getElementById("vaultName");
@@ -1138,23 +1141,39 @@ function showEditor({ focus } = { focus: true }) {
 }
 
 // Long notes: keep roughly the same place on screen when switching views.
-// On narrow screens the page scrolls instead of the pane.
 function switchKeepingScroll(from, to, show) {
-  const clamp = (n) => Math.min(1, Math.max(0, n || 0));
   const range = from.scrollHeight - from.clientHeight;
-  const rect = from.getBoundingClientRect();
-  const ratio = clamp(range > 1 ? from.scrollTop / range : -rect.top / (rect.height - window.innerHeight));
+  const ratio = range > 0 ? from.scrollTop / range : 0;
   show();
-  const toRange = to.scrollHeight - to.clientHeight;
-  if (toRange > 1) {
-    to.scrollTop = ratio * toRange;
-    return;
-  }
-  const toRect = to.getBoundingClientRect();
-  if (toRect.height > window.innerHeight && ratio > 0) {
-    window.scrollBy(0, toRect.top + ratio * (toRect.height - window.innerHeight));
-  }
+  to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
 }
+
+// Narrow screens show one pane at a time: the file list or the note (see styles.css).
+const narrowScreen = window.matchMedia("(max-width: 900px)");
+const paneScroll = new Map();
+
+function showPane(pane) {
+  if (appEl.dataset.pane === pane) return;
+  const scrollers = [treeEl, previewEl, editorEl];
+  // A hidden element forgets its scroll position.
+  for (const el of scrollers) if (el.offsetParent) paneScroll.set(el, el.scrollTop);
+  appEl.dataset.pane = pane;
+  for (const el of scrollers) if (el.offsetParent) el.scrollTop = paneScroll.get(el) || 0;
+}
+
+filesBtn.addEventListener("click", () => showPane("files"));
+
+// iOS keeps the page at full height under the on-screen keyboard, which would push
+// the top bar (and Done) out of view.
+function fitToVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale > 1.01) return;
+  document.documentElement.style.setProperty("--app-height", `${Math.round(vv.height)}px`);
+  if (narrowScreen.matches && vv.offsetTop > 0) window.scrollTo(0, 0);
+}
+
+window.visualViewport?.addEventListener("resize", fitToVisualViewport);
+window.visualViewport?.addEventListener("scroll", fitToVisualViewport);
 
 function startEditing() {
   if (!canEditActiveFile() || isEditing()) return;
@@ -1341,6 +1360,7 @@ function setDirty(isDirty) {
 }
 
 function setActivePath(path, { replace = false } = {}) {
+  currentNameEl.textContent = stripMdExtension(basenameOf(path));
   currentPathEl.textContent = path || "—";
   syncUrlToNote(path, { replace });
 }
@@ -1715,6 +1735,16 @@ function passesFilter(entry) {
   return entry.path.toLowerCase().includes(q);
 }
 
+// Touch screens have no right-click, so each row gets a button for its menu.
+function createRowMenuBtn(entry) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "row-menu";
+  btn.setAttribute("aria-label", `Actions for ${entry.name}`);
+  btn.innerHTML = `<svg class="icon-svg" aria-hidden="true"><use href="#i-more"></use></svg>`;
+  return btn;
+}
+
 function renderTree() {
   treeEl.innerHTML = "";
   const rootChildren = state.childrenByDir.get("") || [];
@@ -1738,7 +1768,8 @@ function renderTree() {
       row.setAttribute("role", "treeitem");
       row.dataset.path = entry.path;
       row.dataset.type = entry.type;
-      if (entry.type === "file") {
+      // On touch screens a long press must not start a drag.
+      if (entry.type === "file" && !window.matchMedia("(pointer: coarse)").matches) {
         row.draggable = true;
         row.setAttribute("draggable", "true");
       }
@@ -1762,6 +1793,7 @@ function renderTree() {
 
       row.appendChild(icon);
       row.appendChild(name);
+      row.appendChild(createRowMenuBtn(entry));
       container.appendChild(row);
 
       if (entry.type === "dir") {
@@ -1822,6 +1854,7 @@ async function openFile(filePath) {
   editorEl.scrollTop = 0;
   setActivePath(filePath);
   setDirty(false);
+  showPane("note");
   showPreview();
   previewEl.scrollTop = 0;
   setStatus("Ready.");
@@ -2257,6 +2290,7 @@ function clearActiveFile() {
   editorEl.value = "";
   setActivePath("");
   setDirty(false);
+  showPane("files");
   showPreview();
 }
 
@@ -2330,10 +2364,21 @@ treeEl.addEventListener("click", async (e) => {
   if (!row) return;
   const type = row.dataset.type;
   const p = row.dataset.path;
+  const menuBtn = e.target.closest(".row-menu");
+  if (menuBtn) {
+    e.stopPropagation(); // A click anywhere else closes the menu.
+    const rect = menuBtn.getBoundingClientRect();
+    showContextMenu({ x: rect.right, y: rect.bottom, path: p, type });
+    return;
+  }
   const clickedIcon = Boolean(e.target.closest(".icon"));
   try {
     if (type === "dir") {
-      if (clickedIcon) await toggleDir(p);
+      if (narrowScreen.matches) {
+        // The whole row opens the folder, and the open note stays open.
+        state.selectedDir = normalizeDir(p);
+        await toggleDir(p);
+      } else if (clickedIcon) await toggleDir(p);
       else await selectFolder(p);
       return;
     }
@@ -2423,7 +2468,9 @@ function showFolderPicker({ title, initialDir, excludeDir }) {
   moveDialog.returnValue = ""; // Esc keeps the previous value otherwise
   moveDialog.showModal();
   void navigate(normalizeDir(initialDir));
-  moveInput.focus();
+  // On touch screens, focusing the field would cover the folder list with the keyboard.
+  if (window.matchMedia("(pointer: coarse)").matches) moveDialog.querySelector(".btn-primary").focus();
+  else moveInput.focus();
 
   return new Promise((resolve) => {
     const onKeyDown = (e) => {
@@ -2665,6 +2712,7 @@ function resetUiState() {
   editorEl.value = "";
   setActivePath("");
   setDirty(false);
+  showPane("files");
   showPreview();
 }
 

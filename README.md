@@ -33,6 +33,7 @@ It supports four working modes:
 - Right-click a file or folder to **rename**, **move** or **delete** it
 - Click a folder to select it (used as default destination for new files/folders)
 - Dark / Light mode toggle (persisted in `localStorage`)
+- **Phone-friendly**: one screen at a time (files or note), with a **⋯** button for rename / move / delete
 - Subtle, consistent UI styling (dark + light)
 - Flat, subtle SVG icon set (no external dependencies)
 - App logo + favicon
@@ -156,6 +157,9 @@ git rebase origin/main
   - Click **Edit** (or press **Ctrl+E**) to switch to Markdown editing. Clicking the preview only follows links, so text can be selected and copied.
   - The editor stays open until you click **Done** (or press **Ctrl+E** / **Esc**), including after a save or when the window loses focus.
   - New files open directly in the editor.
+- **Small screens** (up to 900px wide)
+  - Shows either the file list or the note. Opening a note shows it; **Files** goes back to the list without closing the note.
+  - Tapping a folder opens or closes it. Tap **⋯** on a row for **Rename…**, **Move…** and **Delete**.
 - **Note links**
   - Opening a note puts it in the address bar as `?note=<path relative to the vault>` (for example `/?note=Projects/Plan.md`).
   - Loading that URL opens the note directly and expands its folders in the tree, so the URL can be shared or bookmarked.
