@@ -33,6 +33,7 @@ It supports four working modes:
 - Subtle, consistent UI styling (dark + light)
 - Flat, subtle SVG icon set (no external dependencies)
 - App logo + favicon
+- **MCP server** so AI assistants can list, search, read and write notes in your vault
 - Footer shows app version (from `/api/config` when available)
 
 ## Requirements
@@ -103,6 +104,41 @@ Troubleshooting:
 - If Dropbox connect fails with an HTTP error, check the status bar message (it includes the backend error body when available).
 - The Dropbox folder path is a Dropbox path (e.g. `/Apps/ObsidianVault`), not a local path like `/Applications/...`.
 - If the folder doesn’t exist, the app can create it for you (optional prompt).
+
+## MCP server (AI assistants)
+
+`mcp.js` lets an AI assistant that supports the [Model Context Protocol](https://modelcontextprotocol.io) work with your vault. It has no dependencies, runs on your machine, and does not need the web app to be running. The assistant starts it for you.
+
+Claude Code:
+
+```bash
+claude mcp add browsidian -- node /path/to/browsidian/mcp.js --vault /path/to/your/vault
+```
+
+Claude Desktop, Cursor and other clients that use a JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "browsidian": {
+      "command": "node",
+      "args": ["/path/to/browsidian/mcp.js", "--vault", "/path/to/your/vault"]
+    }
+  }
+}
+```
+
+| Tool | What it does |
+|---|---|
+| `notes_list` | Lists notes, newest first, optionally in one folder (200 at most) |
+| `notes_search` | Finds a word or phrase in note paths and contents |
+| `notes_read` | Reads a note |
+| `notes_write` | Creates a note, or replaces one when `overwrite` is true |
+
+- Add `--read-only` to leave out `notes_write`.
+- `OBSIDIAN_VAULT` works in place of `--vault`.
+- Only `.md` files inside the vault can be read or written. Links that lead outside the vault, and folders such as `.obsidian` and `.git`, are refused. There is no delete tool.
+- The assistant sends the notes it reads to its AI provider. Only connect a vault you are happy to share that way.
 
 ## Contributing (GitHub workflow)
 

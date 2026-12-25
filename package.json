@@ -1,11 +1,12 @@
 {
   "name": "obsidian-web",
   "private": true,
-  "version": "1.1.13",
+  "version": "1.2.0",
   "description": "Local web app to browse and edit an Obsidian vault in the browser.",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "mcp": "node mcp.js"
   }
 }
