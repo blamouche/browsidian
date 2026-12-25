@@ -30,6 +30,10 @@ It supports four working modes:
 - **Properties** (the YAML block at the top of a note) shown as a list
 - **Checkboxes** that can be ticked in preview, nested lists, footnotes, `==highlights==` and `~~strikethrough~~`
 - Click a **tag** to find the notes that use it
+- **Callouts** (`> [!note] Title`)
+- Suggestions while typing a `[[link]]`
+- **Links follow a note** that is renamed or moved (Server mode)
+- **Ctrl+K** to search, then the arrow keys and Enter
 - **Backlinks**: below each note, the notes that link to it
 - **Images** from the vault in preview: `![[image.png]]`, `![alt](image.png)` (Server and Browser modes)
 - **Mermaid diagrams** in preview (flowcharts, sequence diagrams, charts…), following the Dark / Light theme
@@ -197,6 +201,7 @@ The preview is intentionally simple (no external dependencies; Mermaid is bundle
 - Paragraphs
 - Line breaks inside paragraphs (single newline → line break)
 - Bold/italic, `~~strikethrough~~`, `==highlight==`
+- Quotes, and callouts: `> [!warning] Title`. With `[!note]-` or `[!note]+` they can be folded.
 - Nested lists, and `- [ ]` checkboxes: ticking one saves the note
 - Footnotes: `[^1]` with `[^1]: text`
 - Inline code and fenced code blocks (```` ``` ```` or `~~~`), including blocks indented inside a list
@@ -238,6 +243,8 @@ In **Browser** and **Demo** modes, notes are read one by one for each search, wh
 ## Links between notes
 
 A link such as `[[Plan]]` opens the note with that name: first one in the same folder, then anywhere in the vault, the least deeply nested one first. `[[Work/Plan]]` and `[[../Plan]]` also work.
+
+When you rename or move a note or folder in Server mode, links that would no longer lead to the same note are updated, in all notes. Labels and headings are kept, and code blocks are not changed. This needs Node.js 22.16 or newer, and does not cover images added with `![](picture.png)`. In other modes links are not updated.
 
 Below each note is a list of the notes that link to it. In Server mode it comes from the search index, so it needs Node.js 22.16 or newer. In Browser mode the list is made when you open it, because every note has to be read. It is not available in Dropbox mode.
 

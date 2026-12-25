@@ -776,28 +776,31 @@ function parseProperties(lines) {
 }
 
 const FOOTNOTE_LINE = /^\[\^([^\]\s]+)\]:\s+(.*)$/;
-const TASK_LINE = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)(\](?:\s|$))/;
+const TASK_LINE = /^((?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[)(.)(\](?:\s|$))/;
 
-function renderMarkdownBasic(md) {
+const CALLOUT_LINE = /^\[!([\w-]+)\]([+-]?)\s*(.*)$/;
+const CALLOUT_COLORS = {
+  warning: "warn", caution: "warn", attention: "warn", question: "warn", help: "warn", faq: "warn",
+  danger: "danger", error: "danger", bug: "danger", failure: "danger", fail: "danger", missing: "danger",
+  info: "info", todo: "info", example: "info", important: "info", quote: "plain", cite: "plain"
+};
+
+// "outer" is set for the inside of a quote: { firstLine, notes }
+function renderMarkdownBasic(md, outer = null) {
   const lines = (md ?? "").toString().replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   let i = 0;
   let html = "";
   let fence = null; // open code block: { marker, indent, lang, lines }
   const lists = []; // open lists, outermost first: { type: "ul" | "ol", indent }
   let listGap = false; // a blank line inside a list, which may or may not end it
-  let inBlockquote = false;
-  const footnotes = new Map(); // id -> { number, text }
-  let footnoteCount = 0;
+  const notes = outer?.notes || { footnotes: new Map(), count: 0 }; // footnotes: id -> { number, text }
+  const { footnotes } = notes;
+  const firstLine = outer?.firstLine || 0;
 
   const closeList = () => {
     while (lists.length) html += `</li></${lists.pop().type}>`;
     listGap = false;
   };
-  const closeBlockquote = () => {
-    if (inBlockquote) html += "</blockquote>";
-    inBlockquote = false;
-  };
-
   const closeFence = () => {
     const code = fence.lines.join("\n");
     let block = `<pre><code>${escapeHtml(code)}</code></pre>`;
@@ -864,7 +867,7 @@ function renderMarkdownBasic(md) {
     s = s.replaceAll(/\[\^([^\]\s]+)\]/g, (match, id) => {
       const note = footnotes.get(id);
       if (!note) return match;
-      note.number ??= ++footnoteCount;
+      note.number ??= ++notes.count;
       return tokenFor(`<sup><a href="#" data-footnote="${note.number}">${note.number}</a></sup>`);
     });
 
@@ -953,7 +956,7 @@ function renderMarkdownBasic(md) {
     if (note) footnotes.set(note[1], { number: null, text: note[2] });
   }
 
-  const properties = parseProperties(lines);
+  const properties = outer ? null : parseProperties(lines);
   if (properties) {
     i = properties.end + 1;
     const valueHtml = (key, value) => {
@@ -983,7 +986,6 @@ function renderMarkdownBasic(md) {
     if (fenceMatch) {
       const [, indent, marker, info] = fenceMatch;
       flushParagraph(paragraph);
-      closeBlockquote();
       // An indented block belongs to the list item above it.
       if (!indent) closeList();
       listGap = false;
@@ -998,7 +1000,6 @@ function renderMarkdownBasic(md) {
 
     if (/^\s*$/.test(line)) {
       flushParagraph(paragraph);
-      closeBlockquote();
       listGap = lists.length > 0;
       continue;
     }
@@ -1006,30 +1007,39 @@ function renderMarkdownBasic(md) {
     if (FOOTNOTE_LINE.test(line)) {
       flushParagraph(paragraph);
       closeList();
-      closeBlockquote();
       continue;
     }
 
     if (/^---\s*$/.test(line) || /^\*\*\*\s*$/.test(line)) {
       flushParagraph(paragraph);
       closeList();
-      closeBlockquote();
       html += "<hr />";
       continue;
     }
 
-    const bq = line.match(/^>\s?(.*)$/);
-    if (bq) {
+    if (/^\s{0,3}>/.test(line)) {
       flushParagraph(paragraph);
       closeList();
-      if (!inBlockquote) {
-        inBlockquote = true;
-        html += "<blockquote>";
+      const start = i - 1;
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) i += 1;
+      const quoted = lines.slice(start, i).map((l) => l.replace(/^\s{0,3}>\s?/, ""));
+      const callout = quoted[0].match(CALLOUT_LINE);
+      const body = renderMarkdownBasic(quoted.slice(callout ? 1 : 0).join("\n"), {
+        firstLine: firstLine + start + (callout ? 1 : 0),
+        notes
+      });
+      if (!callout) {
+        html += `<blockquote>${body}</blockquote>`;
+        continue;
       }
-      html += `<p>${inline(bq[1])}</p>`;
+      const [, type, fold, title] = callout;
+      const name = type.toLowerCase();
+      const titleHtml = title ? inline(title) : escapeHtml(name[0].toUpperCase() + name.slice(1).replaceAll("-", " "));
+      const attributes = `class="callout" data-color="${CALLOUT_COLORS[name] || "accent"}"`;
+      html += fold
+        ? `<details ${attributes}${fold === "+" ? " open" : ""}><summary class="callout-title">${titleHtml}</summary>${body}</details>`
+        : `<div ${attributes}><div class="callout-title">${titleHtml}</div>${body}</div>`;
       continue;
-    } else {
-      closeBlockquote();
     }
 
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
@@ -1045,7 +1055,6 @@ function renderMarkdownBasic(md) {
     if (line.includes("|") && i < lines.length && isTableSeparator(lines[i])) {
       flushParagraph(paragraph);
       closeList();
-      closeBlockquote();
 
       const headerCells = parseTableRow(line);
       const sepCells = parseTableRow(lines[i]);
@@ -1095,7 +1104,7 @@ function renderMarkdownBasic(md) {
       if (task) {
         const done = task[2] !== " ";
         const label = inline(line.slice(task[0].length));
-        html += `<li class="task${done ? " done" : ""}"><input type="checkbox" data-line="${i - 1}" aria-label="Done"${done ? " checked" : ""} />${label}`;
+        html += `<li class="task${done ? " done" : ""}"><input type="checkbox" data-line="${firstLine + i - 1}" aria-label="Done"${done ? " checked" : ""} />${label}`;
       } else html += `<li>${inline(item[3])}`;
       continue;
     }
@@ -1114,12 +1123,11 @@ function renderMarkdownBasic(md) {
   if (fence) closeFence();
   flushParagraph(paragraph);
   closeList();
-  closeBlockquote();
 
-  if (footnoteCount) {
+  if (notes.count && !outer) {
     // A footnote can use another one, so the list may grow while it is written out.
     const items = [];
-    for (let n = 1; n <= footnoteCount; n += 1) {
+    for (let n = 1; n <= notes.count; n += 1) {
       const note = [...footnotes.values()].find((f) => f.number === n);
       items.push(`<li data-footnote-text="${n}">${inline(note.text)}</li>`);
     }
@@ -1983,7 +1991,9 @@ async function deleteDirPath(dirRel) {
   await apiSend("POST", "/api/rmdir", { path: d });
 }
 
-async function moveFilePath(fromRel, toRel) {
+// Both resolve to what happened to links in Server mode: { updated, failed, open }, where "open" has the
+// changes made to the open note.
+async function moveFilePath(fromRel, toRel, open) {
   if (fromRel === toRel) return;
   if (state.mode === "demo") {
     demoVaultStore.moveFile(fromRel, toRel);
@@ -2002,7 +2012,7 @@ async function moveFilePath(fromRel, toRel) {
     await deleteFileBrowser(fromRel);
     return;
   }
-  await apiSend("POST", "/api/move", { from: fromRel, to: toRel });
+  return (await apiSend("POST", "/api/move", { from: fromRel, to: toRel, open })).links;
 }
 
 // Copies bytes, not text, so images and other attachments survive a move.
@@ -2023,7 +2033,7 @@ async function copyDirBrowser(fromRel, toRel) {
   }
 }
 
-async function moveDirPath(fromRel, toRel) {
+async function moveDirPath(fromRel, toRel, open) {
   const from = normalizeDir(fromRel);
   const to = normalizeDir(toRel);
   if (from === to) return;
@@ -2044,7 +2054,7 @@ async function moveDirPath(fromRel, toRel) {
     await deleteDirPath(from);
     return;
   }
-  await apiSend("POST", "/api/movedir", { from, to });
+  return (await apiSend("POST", "/api/movedir", { from, to, open })).links;
 }
 
 function iconFor(entry) {
@@ -2855,13 +2865,14 @@ async function reloadTree() {
 }
 
 // Moves or renames a file or folder, and keeps the open note and tree in step.
+// Resolves to a sentence about updated links, or "".
 async function moveEntry(from, to, type) {
+  let links = null;
   await runExclusive(async () => {
     await writeActiveFile();
-    if (type === "dir") await moveDirPath(from, to);
-    else await moveFilePath(from, to);
-
     const remap = (p) => (p === from || p?.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    links = await (type === "dir" ? moveDirPath : moveFilePath)(from, to, remap(state.activeFile));
+
     state.expandedDirs = new Set([...state.expandedDirs].map(remap));
     state.selectedDir = remap(state.selectedDir);
     const active = remap(state.activeFile);
@@ -2869,12 +2880,32 @@ async function moveEntry(from, to, type) {
       state.activeFile = active;
       setActivePath(active, { replace: true });
     }
+    if (links?.open) await updateOpenLinks(links.open);
   });
   invalidateFileIndex();
   const parts = splitPath(parentDirOf(to));
   for (let i = 1; i <= parts.length; i++) state.expandedDirs.add(parts.slice(0, i).join("/"));
   await reloadTree();
   renderTree();
+  if (!links) return "";
+  const notes = (n) => `${n} note${n === 1 ? "" : "s"}`;
+  const updated = links.updated ? ` Updated links in ${notes(links.updated)}.` : "";
+  return links.failed ? `${updated} Links that could not be updated: ${links.failed}.` : updated;
+}
+
+// The server changed links in the open note. Makes the same change here, so text typed meanwhile is kept.
+async function updateOpenLinks(changes) {
+  const { selectionStart, scrollTop } = editorEl;
+  const before = vaultSearch.rewriteLinks(editorEl.value.slice(0, selectionStart), changes).length;
+  editorEl.value = vaultSearch.rewriteLinks(editorEl.value, changes);
+  editorEl.setSelectionRange(before, before);
+  editorEl.scrollTop = scrollTop;
+  state.activeFileContent = vaultSearch.rewriteLinks(state.activeFileContent, changes);
+  setDirty(editorEl.value !== state.activeFileContent);
+  if (isEditing()) return;
+  const top = previewEl.scrollTop;
+  showPreview();
+  previewEl.scrollTop = top;
 }
 
 // Resolves to a folder path ("" is the vault root), or null when cancelled.
@@ -2965,8 +2996,8 @@ async function promptMove(from, type) {
   if (type === "dir" && `${dir}/`.startsWith(`${from}/`)) throw new Error("Can't move a folder into itself");
   setStatus("Moving…");
   if (dir) await mkdir(dir);
-  await moveEntry(from, to, type);
-  setStatus(`Moved to ${dir || "the vault root"}.`);
+  const links = await moveEntry(from, to, type);
+  setStatus(`Moved to ${dir || "the vault root"}.${links}`);
 }
 
 function clearDropTargets() {
@@ -3047,8 +3078,8 @@ treeEl.addEventListener("drop", async (e) => {
     const ok = confirm(`Move\n\n${from}\n\n→ ${to}\n\nConfirm?`);
     if (!ok) return;
     setStatus("Moving…");
-    await moveEntry(from, to, "file");
-    setStatus("Moved.");
+    const links = await moveEntry(from, to, "file");
+    setStatus(`Moved.${links}`);
   } catch (err) {
     setStatus(`Error: ${err.message}`);
   } finally {
@@ -3060,6 +3091,153 @@ editorEl.addEventListener("input", () => {
   if (!state.activeFile) return;
   setDirty(editorEl.value !== state.activeFileContent);
   if (state.dirty) scheduleAutosave();
+});
+
+const suggestEl = document.getElementById("suggest");
+let suggestRun = 0;
+let suggestions = []; // { path, target }
+let suggestIndex = 0;
+
+// The start of a link the cursor is in: "[[" and what has been typed since.
+function linkBeingTyped() {
+  if (editorEl.selectionStart !== editorEl.selectionEnd) return null;
+  const caret = editorEl.selectionStart;
+  const typed = editorEl.value.slice(Math.max(0, caret - 200), caret).match(/\[\[([^[\]\n#|]*)$/);
+  return typed ? { start: caret - typed[1].length, caret, query: typed[1] } : null;
+}
+
+async function suggestLinks() {
+  const run = ++suggestRun;
+  const typed = linkBeingTyped();
+  if (!typed) return hideSuggestions();
+  const from = state.activeFile;
+  let found;
+  try {
+    if (state.mode === "server") found = await apiGet(`/api/names?${new URLSearchParams({ q: typed.query.trim(), from })}`);
+    found ??= await suggestFromFileIndex(typed.query.trim().toLowerCase(), from);
+  } catch {
+    found = [];
+  }
+  if (run !== suggestRun) return;
+  suggestions = found;
+  suggestIndex = 0;
+  if (!found.length || !isEditing()) return hideSuggestions();
+  suggestEl.replaceChildren(
+    ...found.map(({ path }, i) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "context-item";
+      item.setAttribute("role", "option");
+      item.tabIndex = -1;
+      const name = document.createElement("div");
+      name.textContent = stripMdExtension(basenameOf(path));
+      const folder = document.createElement("div");
+      folder.className = "result-folder";
+      folder.textContent = parentDirOf(path);
+      item.append(name, folder);
+      // Keeps the cursor, and the keyboard on phones, in the text.
+      item.addEventListener("pointerdown", (e) => e.preventDefault());
+      item.addEventListener("mousedown", (e) => e.preventDefault());
+      item.addEventListener("click", () => insertSuggestion(i));
+      return item;
+    })
+  );
+  suggestEl.hidden = false;
+  markSuggestion();
+  placeSuggestions(typed.start);
+}
+
+async function suggestFromFileIndex(query, from) {
+  const index = await ensureFileIndex();
+  const starts = [];
+  const contains = [];
+  for (const [key, paths] of index) {
+    const at = key.indexOf(query);
+    if (at === -1) continue;
+    for (const path of paths) {
+      if (!path.toLowerCase().endsWith(".md")) continue;
+      const target = vaultSearch.wikiTarget(from, path, paths);
+      if (target) (at === 0 ? starts : contains).push({ path, target });
+    }
+  }
+  return [...starts, ...contains].slice(0, 8);
+}
+
+function hideSuggestions() {
+  suggestRun += 1;
+  suggestEl.hidden = true;
+}
+
+function markSuggestion() {
+  [...suggestEl.children].forEach((item, i) => item.setAttribute("aria-selected", String(i === suggestIndex)));
+  suggestEl.children[suggestIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+// A text field can't tell where a character is, so an invisible copy of it is measured.
+function placeSuggestions(position) {
+  const style = getComputedStyle(editorEl);
+  const copy = document.createElement("div");
+  for (const name of ["font", "letterSpacing", "lineHeight", "padding", "borderWidth", "tabSize", "boxSizing"]) copy.style[name] = style[name];
+  Object.assign(copy.style, {
+    position: "absolute",
+    visibility: "hidden",
+    borderStyle: "solid",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "break-word",
+    width: `${editorEl.clientWidth + editorEl.clientLeft * 2}px`
+  });
+  copy.textContent = editorEl.value.slice(0, position);
+  const marker = document.createElement("span");
+  marker.textContent = "\u200b";
+  copy.append(marker);
+  document.body.append(copy);
+  const { offsetLeft, offsetTop, offsetHeight } = marker;
+  copy.remove();
+  const box = editorEl.getBoundingClientRect();
+  const visible = window.visualViewport;
+  const bottom = visible ? visible.offsetTop + visible.height : window.innerHeight;
+  const top = box.top + offsetTop - editorEl.scrollTop;
+  const below = top + offsetHeight + 4;
+  const { offsetWidth: width, offsetHeight: height } = suggestEl;
+  suggestEl.style.left = `${Math.max(8, Math.min(box.left + offsetLeft, window.innerWidth - width - 8))}px`;
+  suggestEl.style.top = `${below + height > bottom ? Math.max(8, top - height - 4) : below}px`;
+}
+
+function insertSuggestion(i) {
+  const typed = linkBeingTyped();
+  const chosen = suggestions[i];
+  hideSuggestions();
+  if (!typed || !chosen) return;
+  const closed = editorEl.value.startsWith("]]", typed.caret);
+  editorEl.focus({ preventScroll: true });
+  editorEl.setSelectionRange(typed.start, typed.caret + (closed ? 2 : 0));
+  const text = `${chosen.target}]]`;
+  // Unlike setting the value, this can be undone with Ctrl+Z.
+  if (!document.execCommand("insertText", false, text)) {
+    editorEl.setRangeText(text, editorEl.selectionStart, editorEl.selectionEnd, "end");
+    editorEl.dispatchEvent(new Event("input"));
+  }
+  hideSuggestions();
+}
+
+editorEl.addEventListener("input", () => void suggestLinks());
+editorEl.addEventListener("blur", hideSuggestions);
+editorEl.addEventListener("scroll", hideSuggestions);
+editorEl.addEventListener("click", hideSuggestions);
+
+editorEl.addEventListener("keydown", (e) => {
+  if (suggestEl.hidden || e.isComposing) return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step) {
+    suggestIndex = (suggestIndex + step + suggestions.length) % suggestions.length;
+    markSuggestion();
+  } else if (e.key === "Enter" || e.key === "Tab") insertSuggestion(suggestIndex);
+  else {
+    if (e.key === "Escape" || e.key.startsWith("Arrow")) hideSuggestions();
+    if (e.key !== "Escape") return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
 });
 
 editorEl.addEventListener("keydown", (e) => {
@@ -3195,6 +3373,32 @@ document.addEventListener("keydown", async (e) => {
     e.preventDefault();
     await toggleEditing();
   }
+});
+
+// Ctrl+K: search from anywhere, then arrow keys and Enter.
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k") return;
+  if (document.querySelector("dialog[open]") || searchEl.hidden) return;
+  e.preventDefault();
+  showPane("files");
+  searchEl.focus();
+  searchEl.select();
+});
+
+searchEl.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const rows = [...treeEl.querySelectorAll(".search-result")];
+  const current = rows.findIndex((row) => row.classList.contains("focused"));
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step && rows.length) {
+    rows[current]?.classList.remove("focused");
+    const next = rows[Math.max(0, Math.min(rows.length - 1, current + step))];
+    next.classList.add("focused");
+    next.scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter" && rows.length) (rows[current] || rows[0]).click();
+  else if (e.key === "Escape" && state.filter) setSearch("");
+  else return;
+  e.preventDefault();
 });
 
 searchEl.addEventListener("input", () => {
@@ -3560,8 +3764,8 @@ async function renameEntry(p, type) {
   if (isFile && oldName.toLowerCase().endsWith(".md") && !name.toLowerCase().endsWith(".md")) name = `${name}.md`;
 
   setStatus("Renaming…");
-  await moveEntry(p, joinPath(parentDirOf(p), name), type);
-  setStatus(`Renamed to ${name}.`);
+  const links = await moveEntry(p, joinPath(parentDirOf(p), name), type);
+  setStatus(`Renamed to ${name}.${links}`);
 }
 
 async function deleteFolder(d) {

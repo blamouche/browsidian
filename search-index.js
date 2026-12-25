@@ -6,7 +6,18 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
-const { UNSPACED, extractLinks, extractTags, linkKey, makeLinkSnippet, makeSnippet, parseQuery, resolveLink } = require("./public/search.js");
+const {
+  UNSPACED,
+  extractLinks,
+  extractTags,
+  linkKey,
+  makeLinkSnippet,
+  makeSnippet,
+  markdownTarget,
+  parseQuery,
+  resolveLink,
+  wikiTarget
+} = require("./public/search.js");
 
 const SCHEMA_VERSION = 2;
 const RESULT_LIMIT = 50;
@@ -66,6 +77,9 @@ function createSearchIndex(vaultReal, { dir, shouldIgnoreName }) {
     search: (query) => ask("search", query),
     backlinks: (note, limit) => ask("backlinks", note, limit),
     resolve: (from, target) => ask("resolve", from, target),
+    names: (query, from) => ask("names", query, from),
+    beforeMove: (from, to) => ask("beforeMove", from, to),
+    afterMove: (from, to, links) => ask("afterMove", from, to, links),
     // The app changed these paths itself: index them without waiting for a watcher.
     touch(...paths) {
       if (!failure) worker.postMessage({ touch: paths });
@@ -136,6 +150,12 @@ function runWorker({ vault, file, ignored }) {
     removeLinks: db.prepare("DELETE FROM links WHERE file = ?"),
     addLink: db.prepare("INSERT OR IGNORE INTO links (name, file, target) VALUES (?, ?, ?)"),
     named: db.prepare("SELECT path FROM files WHERE name_lower = ? AND type = 'file'"),
+    under: db.prepare("SELECT id, path, type FROM files WHERE path = ? OR (path > ? AND path < ?)"),
+    rename: db.prepare("UPDATE files SET path = ?, parent = ?, path_lower = ?, name_lower = ? WHERE id = ?"),
+    linksFrom: db.prepare("SELECT target FROM links WHERE file = ?"),
+    namesLike: db.prepare(`
+      SELECT path FROM files WHERE type = 'file' AND path_lower LIKE '%.md' AND instr(name_lower, ?) > 0
+      ORDER BY substr(name_lower, 1, length(?)) = ? DESC, mtime DESC LIMIT 8`),
     linksTo: db.prepare("SELECT f.path, f.mtime, l.target FROM links l JOIN files f ON f.id = l.file WHERE l.name = ?"),
     count: db.prepare("SELECT count(*) AS n FROM files WHERE type = 'file'")
   };
@@ -424,7 +444,78 @@ function runWorker({ vault, file, ignored }) {
     return { results, total: found.size, indexing: !ready };
   }
 
-  const answers = { search, backlinks, resolve };
+  // Notes to suggest while a link is being typed, with the text that links to them.
+  function names(query, from) {
+    const value = query.toLowerCase();
+    return sql.namesLike.all(value, value, value).flatMap(({ path: rel }) => {
+      const target = wikiTarget(from, rel, namedLike(rel));
+      return target ? [{ path: rel, target }] : [];
+    });
+  }
+
+  const under = (rel) => sql.under.all(rel, `${rel}/`, `${rel}0`);
+
+  // The links that a move could break or point elsewhere, and the file each one means now:
+  // links to the old or new names, and links inside the notes that move.
+  async function beforeMove(from, to) {
+    if (!ready) return null;
+    if (changedPaths.size) await syncChanged();
+    const moving = under(from).filter((row) => row.type === "file");
+    const keys = new Set(moving.map((row) => linkKey(row.path)));
+    keys.add(linkKey(to));
+    const links = new Map();
+    const files = new Map();
+    const note = (file, target) => {
+      const key = linkKey(target);
+      if (!files.has(key)) files.set(key, namedLike(target));
+      const wanted = resolveLink(file, target, files.get(key));
+      if (wanted) links.set(`${file}\n${target}`, { file, target, wanted });
+    };
+    for (const key of keys) for (const row of sql.linksTo.all(key)) note(row.path, row.target);
+    for (const { id, path: rel } of moving) for (const row of sql.linksFrom.all(id)) note(rel, row.target);
+    return [...links.values()];
+  }
+
+  // Moved files keep their text, so a folder doesn't have to be read again.
+  function renameFolder(from, to) {
+    if (sql.one.get(from)?.type !== "dir") return;
+    transaction(() => {
+      for (const { id, path: old } of under(from)) {
+        const rel = to + old.slice(from.length);
+        const beaten = sql.one.get(rel); // a watcher was faster
+        if (beaten) for (const remove of [sql.removeFile, sql.removeTags, sql.removeLinks, sql.removeNote]) remove.run(beaten.id);
+        const slash = rel.lastIndexOf("/");
+        const name = rel.slice(slash + 1).replace(/\.md$/i, "");
+        sql.rename.run(rel, rel.slice(0, Math.max(0, slash)), rel.toLowerCase(), name.toLowerCase(), id);
+      }
+    });
+  }
+
+  // Which links have to change so that they still mean the same file.
+  async function afterMove(from, to, links) {
+    await enqueue(() => renameFolder(from, to));
+    changedPaths.add(from).add(to);
+    await syncChanged();
+    const moved = (p) => (p === from || p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+    const edits = new Map();
+    let skipped = 0;
+    for (const { file, target, wanted } of links) {
+      const rel = moved(file);
+      const path = moved(wanted);
+      if (resolveLink(rel, target, namedLike(target)) === path) continue;
+      const candidates = namedLike(path);
+      const change = {
+        wiki: wikiTarget(rel, path, candidates, { full: target.replace(/^\/+/, "").includes("/") }),
+        markdown: markdownTarget(rel, path, candidates)
+      };
+      if (!change.wiki) skipped += 1;
+      if (!edits.has(rel)) edits.set(rel, {});
+      edits.get(rel)[target] = change;
+    }
+    return { edits: [...edits], skipped };
+  }
+
+  const answers = { search, backlinks, resolve, names, beforeMove, afterMove };
 
   parentPort.on("message", async ({ id, question, args, touch }) => {
     if (touch) return changed(...touch);

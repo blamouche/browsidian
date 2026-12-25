@@ -137,7 +137,7 @@
               </div>
             </div>
           </div>
-          <input id="search" class="search" type="search" placeholder="Search notes…" aria-label="Search notes" enterkeyhint="search" autocomplete="off" hidden />
+          <input id="search" class="search" type="search" placeholder="Search notes…" title="Search (Ctrl+K)" aria-label="Search notes" enterkeyhint="search" autocomplete="off" hidden />
           <div id="createActions" class="actions" hidden>
             <button id="newFileBtn" class="btn">
               <svg class="icon-svg" aria-hidden="true"><use href="#i-plus"></use></svg>
@@ -294,6 +294,7 @@
       </form>
     </dialog>
 
+    <div id="suggest" class="context-menu" role="listbox" aria-label="Notes to link to" hidden></div>
     <div id="contextMenu" class="context-menu" hidden>
       <button id="contextRename" class="context-item" type="button" data-for="file dir">Rename…</button>
       <button id="contextMove" class="context-item" type="button" data-for="file dir">Move…</button>

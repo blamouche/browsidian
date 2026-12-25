@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { URL } = require("url");
 const { createSearchIndex } = require("./search-index.js");
-const { matches, parseQuery } = require("./public/search.js");
+const { matches, parseQuery, rewriteLinks } = require("./public/search.js");
 
 const DEFAULT_PORT = 5173;
 const STATIC_DIR = path.join(__dirname, "public");
@@ -106,6 +106,37 @@ async function listDir(vaultReal, dirRel) {
   }
   mapped.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
   return mapped;
+}
+
+// Moves a file or folder and updates the links that would otherwise break. "links" is null without a search index.
+async function moveWithLinks(vaultReal, searchIndex, { from, to, open }, move) {
+  from = safeRelPath(from);
+  to = safeRelPath(to);
+  const logged = (err) => console.error(`Links: ${err.message}`);
+  const before = await searchIndex?.beforeMove(from, to).catch(logged);
+  const result = await move(vaultReal, from, to);
+  if (!before) {
+    searchIndex?.touch(from, to);
+    return { result, links: null };
+  }
+  const after = await searchIndex.afterMove(from, to, before).catch(logged);
+  if (!after) return { result, links: null };
+  const links = { updated: 0, failed: after.skipped, open: null };
+  for (const [file, changes] of after.edits) {
+    try {
+      const text = await readFileUtf8(vaultReal, file);
+      const updated = rewriteLinks(text, changes);
+      if (updated === text) continue;
+      await writeFileUtf8(vaultReal, file, updated);
+      searchIndex.touch(file);
+      links.updated += 1;
+      if (file === open) links.open = changes;
+    } catch (err) {
+      logged(err);
+      links.failed += 1;
+    }
+  }
+  return { result, links };
 }
 
 // Without a search index (older Node.js), only names can be searched.
@@ -560,7 +591,13 @@ async function main() {
           return json(res, 200, found || (await searchNames(vaultReal, query)));
         }
 
-        // Both answer null without a search index.
+        // These answer null without a search index.
+        if (req.method === "GET" && reqUrl.pathname === "/api/names") {
+          const [query, from] = ["q", "from"].map((key) => (reqUrl.searchParams.get(key) || "").slice(0, 500));
+          const found = await searchIndex?.names(query, from).catch((err) => console.error(`Names: ${err.message}`));
+          return json(res, 200, found || null);
+        }
+
         if (req.method === "GET" && reqUrl.pathname === "/api/backlinks") {
           const limit = Math.min(1000, Math.max(1, Number.parseInt(reqUrl.searchParams.get("limit"), 10) || 20));
           const found = await searchIndex
@@ -621,9 +658,8 @@ async function main() {
           if (!payload || typeof payload.from !== "string" || typeof payload.to !== "string") {
             return json(res, 400, { error: "Expected { from, to }" });
           }
-          await moveFile(vaultReal, payload.from, payload.to);
-          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
-          return json(res, 200, { ok: true });
+          const { links } = await moveWithLinks(vaultReal, searchIndex, payload, moveFile);
+          return json(res, 200, { ok: true, links });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/movedir") {
@@ -637,9 +673,8 @@ async function main() {
           if (!payload || typeof payload.from !== "string" || typeof payload.to !== "string") {
             return json(res, 400, { error: "Expected { from, to }" });
           }
-          const files = await moveDir(vaultReal, payload.from, payload.to);
-          searchIndex?.touch(safeRelPath(payload.from), safeRelPath(payload.to));
-          return json(res, 200, { ok: true, files });
+          const { result: files, links } = await moveWithLinks(vaultReal, searchIndex, payload, moveDir);
+          return json(res, 200, { ok: true, files, links });
         }
 
         if (req.method === "POST" && reqUrl.pathname === "/api/delete") {

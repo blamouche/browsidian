@@ -719,6 +719,56 @@ mark {
   white-space: pre-wrap;
 }
 
+#suggest {
+  width: min(320px, calc(100vw - 16px));
+  max-height: 260px;
+  overflow: auto;
+}
+
+#suggest [aria-selected="true"],
+.tree-item.search-result.focused {
+  border-color: var(--active-border);
+  background: var(--active-bg);
+}
+
+.callout {
+  --callout: var(--accent);
+  margin: 0.8em 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--callout) 35%, var(--border));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--callout) 8%, transparent);
+}
+
+.callout[data-color="warn"] {
+  --callout: #e0a030;
+}
+
+.callout[data-color="danger"] {
+  --callout: var(--danger);
+}
+
+.callout[data-color="info"] {
+  --callout: var(--accent-2);
+}
+
+.callout[data-color="plain"] {
+  --callout: var(--muted);
+}
+
+.callout-title {
+  color: color-mix(in srgb, var(--callout) 70%, var(--text));
+  font-weight: 600;
+}
+
+summary.callout-title {
+  cursor: pointer;
+}
+
+.callout > :last-child {
+  margin-bottom: 0;
+}
+
 .preview blockquote {
   margin: 0.6em 0;
   padding: 0.2em 0 0.2em 12px;

@@ -27,8 +27,11 @@
   }
 
   const LINK_MARKUP = /\[\[([^\]\n]+)\]\]/g;
-  const withoutCode = (text) =>
-    text.replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))/gm, " ").replace(/`[^`\n]*`/g, " ");
+  // Blanks out code, keeping every other character in its place.
+  const withoutCode = (text) => {
+    const blank = (code) => " ".repeat(code.length);
+    return text.replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))/gm, blank).replace(/`[^`\n]*`/g, blank);
+  };
 
   const LINK = /\[\[([^\]\n]+)\]\]|\]\(\s*(?:<([^>\n]+\.md(?:#[^>\n]*)?)>|([^\s()]+\.md(?:#[^\s()]*)?))(?:\s+"[^"\n]*")?\s*\)/gi;
 
@@ -71,8 +74,8 @@
     const find = (wanted) => candidates.find((path) => normalize(path) === wanted);
     const nearby = normalize(`${folder}/${target}`);
     const fromRoot = normalize(target);
-    const isRelative = !target.includes("/") || /^\.\.?\//.test(target);
-    const exact = isRelative ? find(nearby) || find(fromRoot) : find(fromRoot) || find(nearby);
+    if (/^\.\.?\//.test(target)) return find(nearby) || null;
+    const exact = target.includes("/") ? find(fromRoot) || find(nearby) : find(nearby) || find(fromRoot);
     if (exact) return exact;
     // Like Obsidian: anywhere in the vault, the least deep one first.
     const depth = (path) => path.split("/").length;
@@ -80,9 +83,51 @@
     return anywhere.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0] || null;
   }
 
+  // How a link in "from" should name the note at "path", given all files with that name. Null if it can't:
+  // these characters have a meaning inside [[links]].
+  function wikiTarget(from, path, candidates, { full = false } = {}) {
+    const target = path.replace(/\.md$/i, "");
+    if (/[#|^[\]\\]/.test(target)) return null;
+    const name = target.slice(target.lastIndexOf("/") + 1);
+    // A leading slash means the top of the vault, for a note that has a namesake nearby.
+    return (full ? [target, `/${target}`] : [name, target, `/${target}`]).find((t) => resolveLink(from, t, candidates) === path) || null;
+  }
+
+  function markdownTarget(from, path, candidates) {
+    const folders = from.split("/").slice(0, -1);
+    const parts = path.split("/");
+    while (folders.length && parts.length > 1 && folders[0] === parts[0]) {
+      folders.shift();
+      parts.shift();
+    }
+    const relative = "../".repeat(folders.length) + parts.join("/");
+    const target = [relative, `./${relative}`].find((t) => resolveLink(from, t, candidates) === path);
+    return target ? encodeURI(target).replace(/[()#?]/g, (c) => `%${c.charCodeAt(0).toString(16)}`) : null;
+  }
+
+  // Replaces the targets of links and keeps their headings and labels.
+  // "changes" maps an old target to { wiki, markdown }; code is left alone.
+  function rewriteLinks(text, changes) {
+    let result = "";
+    let done = 0;
+    for (const found of withoutCode(text).matchAll(LINK)) {
+      const isWiki = found[1] !== undefined;
+      const mdLink = found[2] ?? found[3];
+      const target = linkTarget(found[1], mdLink);
+      const replacement = target && Object.hasOwn(changes, target) && changes[target][isWiki ? "wiki" : "markdown"];
+      if (!replacement) continue;
+      const old = isWiki ? found[1] : mdLink;
+      const rest = isWiki ? /^[^#|\\]*(?:\\(?!\|)[^#|\\]*)*/.exec(old)[0].length : old.split("#")[0].length;
+      const start = found.index + found[0].indexOf(old);
+      result += text.slice(done, start) + replacement;
+      done = start + rest;
+    }
+    return result + text.slice(done);
+  }
+
   // The text around the first link that "isMatch" accepts, or null.
   function makeLinkSnippet(text, isMatch) {
-    for (const found of text.matchAll(LINK)) {
+    for (const found of withoutCode(text).matchAll(LINK)) {
       const target = linkTarget(found[1], found[2] ?? found[3]);
       if (!target || !isMatch(target)) continue;
       const lineStart = text.lastIndexOf("\n", found.index) + 1;
@@ -177,6 +222,9 @@
     extractLinks,
     linkKey,
     resolveLink,
+    wikiTarget,
+    markdownTarget,
+    rewriteLinks,
     makeLinkSnippet,
     termPattern,
     makeSnippet,
