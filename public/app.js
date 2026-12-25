@@ -230,6 +230,7 @@ const demoVaultStore = (() => {
   const SEP = "/";
   const WELCOME_PATH = "Welcome.md";
   const WELCOME_UPGRADE_MARKER = "# Browsidian — Demo Vault";
+  const DIAGRAMS_PATH = "Diagrams.md";
 
   function defaultWelcomeMd() {
     return `# Browsidian — Demo Vault
@@ -242,6 +243,12 @@ Welcome! This is a **safe, in-browser demo vault** that lets you try the UI with
 - **Familiar**: Obsidian-style wikilinks like \`[[My note]]\`
 - **Comfortable**: Markdown editor + preview + auto-save
 - **Private**: in Demo mode, everything stays in your browser (stored in \`localStorage\`)
+- **Visual**: Mermaid diagrams and charts, right in your notes. See [[Diagrams]] for more
+
+\`\`\`mermaid
+flowchart LR
+  Write[Write Markdown] --> Preview[Read the preview] --> Link[Link your notes]
+\`\`\`
 
 ## Quick start (2 minutes)
 
@@ -270,6 +277,54 @@ To work with your actual vault:
 ---
 
 Have fun exploring Browsidian.`;
+  }
+
+  function defaultDiagramsMd() {
+    return `# Diagrams
+
+Put [Mermaid](https://mermaid.js.org) code in a \`mermaid\` code block and the preview draws it. Click **Edit** to see how each one is written, or **Copy source** to reuse it.
+
+## Line chart
+
+\`\`\`mermaid
+xychart-beta
+  title "Notes written per month"
+  x-axis [Jan, Feb, Mar, Apr, May, Jun, Jul, Aug]
+  y-axis "Notes" 0 --> 60
+  line [8, 14, 12, 23, 31, 28, 42, 51]
+\`\`\`
+
+## Flowchart
+
+\`\`\`mermaid
+flowchart TD
+  Idea[New idea] --> Big{Big enough for a project?}
+  Big -->|yes| Project[Create a folder]
+  Big -->|no| Note[Write one note]
+  Project --> Link[Link it from Welcome]
+  Note --> Link
+\`\`\`
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  You->>Editor: Type some Markdown
+  Editor->>Vault: Auto-save
+  Vault-->>Editor: Saved
+  Editor-->>You: Show the preview
+\`\`\`
+
+## Pie chart
+
+\`\`\`mermaid
+pie title Where the notes go
+  "Projects" : 45
+  "Daily" : 30
+  "Reference" : 25
+\`\`\`
+
+Back to [[Welcome]].`;
   }
 
   function normalize(rel) {
@@ -329,10 +384,20 @@ Have fun exploring Browsidian.`;
       }
       if (!existing.dirs || typeof existing.dirs !== "object") existing.dirs = { "": true };
       if (!existing.dirs[""]) existing.dirs[""] = true;
+      // Demo vaults made before this note existed get it once, so deleting it sticks.
+      if (!existing.diagramsSeeded) {
+        existing.files[DIAGRAMS_PATH] ??= defaultDiagramsMd();
+        existing.diagramsSeeded = true;
+        save(existing);
+      }
       return existing;
     }
 
-    const seeded = { files: { [WELCOME_PATH]: defaultWelcomeMd() }, dirs: { "": true } };
+    const seeded = {
+      files: { [WELCOME_PATH]: defaultWelcomeMd(), [DIAGRAMS_PATH]: defaultDiagramsMd() },
+      dirs: { "": true },
+      diagramsSeeded: true
+    };
     save(seeded);
     return seeded;
   }
@@ -1034,6 +1099,14 @@ function mermaidConfig() {
       textColor: text,
       lineColor: muted,
       edgeLabelBackground: panel,
+      pie1: accent,
+      pie2: accent2,
+      pie3: token("--danger"),
+      pie4: muted,
+      pieOpacity: "1",
+      pieSectionTextColor: panel,
+      pieStrokeColor: panel,
+      pieOuterStrokeColor: panel,
       xyChart: { backgroundColor: panel, plotColorPalette: [accent, accent2, token("--danger"), muted].join(",") }
     }
   };
